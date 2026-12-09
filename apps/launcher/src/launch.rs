@@ -1,0 +1,450 @@
+//! Starting the game: the game's language, the shader cache's warm-up and
+//! the engine's run, on a thread of their own that tells the window how it
+//! goes. The launcher's window is hidden when the engine shows its first
+//! frame and comes back when the game ends.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::config::{Map, opt};
+use crate::paths::Paths;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub enum Event {
+    Progress { stage: String, percent: Option<f32>, detail: String },
+    Shaders,
+    /// The engine shows its first frame: the launcher hides.
+    Shown,
+    /// The game ended, or never started: `close` if the launcher is to
+    /// close now.
+    Done { message: String, failed: bool, close: bool },
+}
+
+pub struct Launch {
+    pub events: Receiver<Event>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub struct Request {
+    pub engine: Map,
+    pub game_exe: PathBuf,
+    /// Only the warm-up, forced, without running the game.
+    pub rewarm_only: bool,
+    pub window: isize,
+}
+
+pub fn start(paths: Arc<Paths>, req: Request, ctx: egui::Context) -> Launch {
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    std::thread::Builder::new()
+        .name("launch".into())
+        .spawn(move || {
+            let out = Out { tx, ctx: ctx.clone() };
+            let window = req.window;
+            let result = run(&paths, &req, &stop, &out);
+            let (message, failed, close) = match result {
+                Ok(Ended { message, close }) => (message, false, close),
+                Err(e) if stop.load(Ordering::Relaxed) => (format!("Launch stopped. {e}").trim().to_owned(), false, false),
+                Err(e) => (format!("Launch failed: {e}"), true, false),
+            };
+            if !close {
+                show_window(window, true);
+            }
+            out.send(Event::Done { message, failed, close });
+        })
+        .expect("a thread for the launch");
+    Launch { events: rx, cancel }
+}
+
+struct Out {
+    tx: Sender<Event>,
+    ctx: egui::Context,
+}
+
+impl Out {
+    fn send(&self, e: Event) {
+        let _ = self.tx.send(e);
+        self.ctx.request_repaint();
+    }
+    fn progress(&self, stage: &str, percent: Option<f32>, detail: impl Into<String>) {
+        self.send(Event::Progress { stage: stage.to_owned(), percent, detail: detail.into() });
+    }
+}
+
+struct Ended {
+    message: String,
+    close: bool,
+}
+
+fn run(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<Ended, String> {
+    let eng = &req.engine;
+    if req.rewarm_only {
+        warm(paths, eng, true, stop, out)?;
+        return Ok(Ended { message: "Shader cache rebuilt.".into(), close: false });
+    }
+    apply_language(paths, eng, stop, out)?;
+    if opt(eng, "shaderWarmup", "auto") != "skip" {
+        out.progress("Checking the shader cache", Some(0.10), "");
+        warm(paths, eng, opt(eng, "shaderWarmup", "auto") == "force", stop, out)?;
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(String::new());
+    }
+    out.progress("Starting GTA VI", Some(0.96), "Starting the GEN-LARP engine");
+    play(paths, req, stop, out)
+}
+
+// === The engine's environment ===
+
+fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
+    let mut c = Command::new(&paths.engine);
+    c.args(args).current_dir(&paths.root).creation_flags(CREATE_NO_WINDOW);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for dir in [&paths.cache, &paths.data, &paths.logs, &paths.study] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    c.env("LARP_CACHE_DIR", &paths.cache).env("LARP_DATA_DIR", &paths.data);
+    c.env_remove("LARP_FRAME_RATE").env_remove("LARP_RESOLUTION").env_remove("FORGE_RENDER_PARENT");
+    c.env("LARP_FULLSCREEN", if opt(eng, "fullscreen", "on") == "off" { "0" } else { "1" });
+    let set_or_remove = |c: &mut Command, key: &str, value: Option<&str>| {
+        match value {
+            Some(v) => c.env(key, v),
+            None => c.env_remove(key),
+        };
+    };
+    let cores = opt(eng, "cores", "fast");
+    set_or_remove(&mut c, "LARP_CORES", (cores != "default").then_some(cores.as_str()));
+    let workers = opt(eng, "recording_threads", "8");
+    set_or_remove(&mut c, "LARP_SUBRENDER_WORKERS", (workers != "default").then_some(workers.as_str()));
+    set_or_remove(&mut c, "LARP_PERF_OVERLAY", (opt(eng, "benchmarkOverlay", "off") == "on").then_some("1"));
+    set_or_remove(&mut c, "GENESIS_DRED", (opt(eng, "dred", "off") == "on").then_some("1"));
+    set_or_remove(&mut c, "LARP_HDR", (opt(eng, "hdrOutput", "off") == "on").then_some("1"));
+    c.env("LARP_PROMPTS", opt(eng, "buttonPrompts", "auto"));
+    c.env("LARP_DS_TRIGGERS", if opt(eng, "dsTriggers", "on") == "on" { "1" } else { "0" });
+    c.env("LARP_TRAINER", if opt(eng, "trainer", "on") == "on" { "1" } else { "0" });
+    let wants_dlss5 = std::fs::read_to_string(&paths.settings_ini)
+        .is_ok_and(|t| t.to_ascii_lowercase().contains("upscaler = dlss5"));
+    let dlss5 = paths.root.join("dlss5");
+    let dlss = if wants_dlss5 && dlss5.join("nvngx_dlss.dll").is_file() { dlss5 } else { paths.root.join("dlss") };
+    if dlss.is_dir() {
+        c.env("LARP_DLSS_PATH", &dlss);
+    }
+    let fsr = paths.root.join("fsr");
+    if fsr.is_dir() {
+        c.env("LARP_FSR_PATH", &fsr);
+    }
+    let mfg = paths.root.join("mfg").join("MFGUnlocker.dll");
+    if mfg.is_file() {
+        c.env("LARP_MFG_UNLOCKER", &mfg);
+    }
+    let shaders = paths.root.join("shader-replace");
+    if shaders.is_dir() {
+        c.env("LARP_SHADER_REPLACE", &shaders);
+    }
+    c.env("GENESIS_REPORT", paths.study.join("game_scarlett_master-run.md"));
+    c
+}
+
+/// Lines of the child's output and error, to `on_line`, until both close.
+fn read_lines(child: &mut Child) -> Receiver<String> {
+    let (tx, rx) = channel();
+    if let Some(o) = child.stdout.take() {
+        let tx = tx.clone();
+        std::thread::spawn(move || BufReader::new(o).lines().map_while(Result::ok).for_each(|l| drop(tx.send(l))));
+    }
+    if let Some(e) = child.stderr.take() {
+        std::thread::spawn(move || BufReader::new(e).lines().map_while(Result::ok).for_each(|l| drop(tx.send(l))));
+    }
+    rx
+}
+
+/// "a/b (p%)" after `tag` in `line`: (a, b, p).
+fn counted(line: &str, tag: &str) -> Option<(u64, u64, f32)> {
+    let rest = &line[line.find(tag)? + tag.len()..];
+    let rest = rest.trim_start();
+    let (a, rest) = rest.split_once('/')?;
+    let (b, rest) = rest.trim_start().split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let p = rest.trim_start().strip_prefix('(')?.split_once('%')?.0;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?, p.trim().parse().ok()?))
+}
+
+fn warm(paths: &Paths, eng: &Map, force: bool, stop: &AtomicBool, out: &Out) -> Result<(), String> {
+    let args: Vec<String> = if force { vec!["warm".into(), "--force".into()] } else { vec!["warm".into()] };
+    let mut child = command(paths, eng, &args).spawn().map_err(|e| format!("the engine did not start ({e})"))?;
+    let lines = read_lines(&mut child);
+    let mut music = false;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(String::new());
+        }
+        match lines.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => {
+                if line.to_ascii_lowercase().contains("saved stamp matched") {
+                    out.progress("Shader cache ready", Some(0.92), "");
+                } else if let Some((a, b, p)) = counted(&line, "warm: shaders") {
+                    if !std::mem::replace(&mut music, true) {
+                        out.send(Event::Shaders);
+                    }
+                    out.progress("Translating shaders", Some(0.12 + p / 100.0 * 0.36), format!("{a} / {b}"));
+                } else if let Some((a, b, p)) = counted(&line, "warm:") {
+                    if !std::mem::replace(&mut music, true) {
+                        out.send(Event::Shaders);
+                    }
+                    out.progress("Building pipelines", Some(0.48 + p / 100.0 * 0.44), format!("{a} / {b}"));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if child.try_wait().ok().flatten().is_some() {
+                    // Drain what is left, then stop.
+                    while lines.recv_timeout(Duration::from_millis(50)).is_ok() {}
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("the shader warm-up ended with code {}", status.code().unwrap_or(-1)));
+    }
+    Ok(())
+}
+
+// === Arabic ===
+
+const ARABIC_FILES: [&str; 7] =
+    ["winmm.dll", "dxgi.dll", "gtavi_ar_dict.bin", "gtavi_ar_font.cfx", ".meerab-gtavi.json", ".meerab-menyoo.json", ".genesis-ar-stamp.txt"];
+
+fn apply_language(paths: &Paths, eng: &Map, stop: &AtomicBool, out: &Out) -> Result<(), String> {
+    let bin = &paths.root;
+    if opt(eng, "gameLanguage", "en") != "ar" {
+        if ["winmm.dll", "gtavi_ar_dict.bin", "dxgi.dll"].iter().any(|f| bin.join(f).exists()) {
+            out.progress("Restoring English", Some(0.06), "Removing the Arabic text");
+            for f in ARABIC_FILES {
+                let _ = std::fs::remove_file(bin.join(f));
+            }
+            let _ = std::fs::remove_dir_all(bin.join("menyooStuff"));
+        }
+        return Ok(());
+    }
+    let font = opt(eng, "arabicFont", "default");
+    let scale = opt(eng, "arabicScale", "1.00");
+    let stamp_file = bin.join(".genesis-ar-stamp.txt");
+    let stamp = format!("v3-clean|{font}|{scale}");
+    let ready = ["winmm.dll", "gtavi_ar_dict.bin", "gtavi_ar_font.cfx"].iter().all(|f| bin.join(f).exists())
+        && !bin.join("dxgi.dll").exists()
+        && std::fs::read_to_string(&stamp_file).is_ok_and(|s| s.trim() == stamp);
+    if ready {
+        return Ok(());
+    }
+    if !paths.arabic_installer.is_file() {
+        return Err(format!("the Arabic package is not at {}", paths.arabic_installer.display()));
+    }
+    out.progress("Applying Arabic", Some(0.08), format!("Font {font}, scale {scale}x"));
+    let stage = paths.cache.join("arabic-stage");
+    let stage_bin = stage.join("bin");
+    std::fs::create_dir_all(&stage_bin).map_err(|e| e.to_string())?;
+    let marker = stage_bin.join("larp.exe");
+    if !marker.exists() {
+        std::fs::copy(&paths.engine, &marker).map_err(|e| e.to_string())?;
+    }
+    let mut child = Command::new(&paths.arabic_installer)
+        .args(["/quiet", "/install"])
+        .arg(&stage)
+        .args(["/font", &font, "/scale", &scale, "/menulang", "ar", "/openkey", "F7"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    while child.try_wait().ok().flatten().is_none() {
+        if stop.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(45) {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for f in ["winmm.dll", "gtavi_ar_dict.bin", "gtavi_ar_font.cfx", ".meerab-gtavi.json"] {
+        let s = stage_bin.join(f);
+        if s.exists() {
+            std::fs::copy(&s, bin.join(f)).map_err(|e| e.to_string())?;
+        }
+    }
+    for f in ["dxgi.dll", ".meerab-menyoo.json"] {
+        let _ = std::fs::remove_file(bin.join(f));
+    }
+    let _ = std::fs::remove_dir_all(bin.join("menyooStuff"));
+    let _ = std::fs::write(&stamp_file, stamp);
+    Ok(())
+}
+
+// === The game ===
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// A visible top window of process `pid`.
+pub fn window_of(pid: u32) -> Option<isize> {
+    struct Find {
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the `Find` passed below, alive through the call.
+        let find = unsafe { &mut *(data as *mut Find) };
+        let mut owner = 0u32;
+        // SAFETY: a window given by the enumeration.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut owner) };
+        if owner == find.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+            find.found = hwnd;
+            return 0;
+        }
+        1
+    }
+    let mut find = Find { pid, found: std::ptr::null_mut() };
+    // SAFETY: the callback reads `find` only during the call.
+    unsafe { EnumWindows(Some(each), &mut find as *mut Find as LPARAM) };
+    (!find.found.is_null()).then_some(find.found as isize)
+}
+
+pub fn show_window(window: isize, show: bool) {
+    if window == 0 {
+        return;
+    }
+    let hwnd = window as HWND;
+    // SAFETY: our own window's handle.
+    unsafe {
+        if show {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        } else {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<Ended, String> {
+    let eng = &req.engine;
+    let mut console = opt(eng, "console", "auto");
+    if !["auto", "series-s", "series-x"].contains(&console.as_str()) {
+        console = "auto".into();
+    }
+    let mut args: Vec<String> =
+        vec!["run".into(), req.game_exe.to_string_lossy().into_owned(), "--execute".into(), "--console".into(), console];
+    let budget = opt(eng, "stream_budget", "default");
+    if budget != "default" {
+        args.extend(["--stream-budget".into(), budget]);
+    }
+    args.push("--".into());
+    if opt(eng, "skipIntro", "on") != "off" {
+        args.push("-skipToIIS".into());
+    }
+
+    let event_name = format!("Local\\GenLarpPresent-{}-{}", std::process::id(), crate::game::now());
+    let name = wide(&event_name);
+    // SAFETY: a new named, manual-reset event; closed below.
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+    let mut cmd = command(paths, eng, &args);
+    cmd.env("FORGE_PRESENT_EVENT", &event_name);
+
+    let log_path = paths.logs.join("play.log");
+    if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 0) {
+        let _ = std::fs::copy(&log_path, paths.logs.join("play.prev.log"));
+    }
+    let mut log = std::fs::File::create(&log_path).ok();
+
+    let mut child = cmd.spawn().map_err(|e| format!("the engine did not start ({e})"))?;
+    let lines = read_lines(&mut child);
+    let started = Instant::now();
+    let mut shown_at: Option<Instant> = None;
+    let mut alt_f10 = false;
+    let code = loop {
+        while let Ok(line) = lines.try_recv() {
+            if let Some(f) = log.as_mut() {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status.code().unwrap_or(-1);
+        }
+        // SAFETY: plain key state queries.
+        let now = unsafe { GetAsyncKeyState(0x12) < 0 && GetAsyncKeyState(0x79) < 0 };
+        if (now && !alt_f10) || stop.load(Ordering::Relaxed) {
+            stop.store(true, Ordering::Relaxed);
+            let _ = child.kill();
+        }
+        alt_f10 = now;
+        if shown_at.is_none() {
+            // SAFETY: our event, polled without waiting.
+            let presented = !event.is_null() && unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0;
+            let windowed = started.elapsed() > Duration::from_secs(12) && window_of(child.id()).is_some();
+            if presented || windowed {
+                shown_at = Some(Instant::now());
+                show_window(req.window, false);
+                if let Some(w) = window_of(child.id()) {
+                    // SAFETY: the game's window, found above.
+                    unsafe { SetForegroundWindow(w as HWND) };
+                }
+                out.send(Event::Shown);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    while let Ok(line) = lines.recv_timeout(Duration::from_millis(100)) {
+        if let Some(f) = log.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+    if !event.is_null() {
+        // SAFETY: the event made above.
+        unsafe { CloseHandle(event) };
+    }
+    if let Some(at) = shown_at {
+        crate::game::add_playtime(paths, at.elapsed().as_secs());
+    }
+    let stopped = stop.load(Ordering::Relaxed);
+    let close = !stopped
+        && opt(eng, "afterGameExit", "close") == "close"
+        && (shown_at.is_some() || code == 0 || code == 1);
+    let message = if stopped {
+        "Back from the game.".to_owned()
+    } else if code == 0 {
+        "Game closed.".to_owned()
+    } else {
+        format!("The engine ended with code {code}. See logs\\play.log.")
+    };
+    if code != 0 && code != 1 && !stopped && shown_at.is_none() {
+        return Err(message);
+    }
+    Ok(Ended { message, close })
+}
+
+pub fn open(path: &Path) {
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn warm_lines_are_read() {
+        assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm: shaders"), Some((120, 4000, 3.0)));
+        assert_eq!(super::counted("warm: 55/100 (55%)", "warm:"), Some((55, 100, 55.0)));
+        assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm:"), None);
+    }
+}

@@ -1,0 +1,34 @@
+//! GEN-LARP: the launcher. A home screen for the game (its art, its play
+//! time, its last save), its settings, and the start of the engine.
+
+#![windows_subsystem = "windows"]
+
+mod app;
+mod audio;
+mod config;
+mod draw;
+mod fonts;
+mod game;
+mod launch;
+mod pad;
+mod paths;
+mod text;
+
+fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
+        let _ = std::fs::write(dir.join("launcher-crash.txt"), format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
+    }));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("GEN-LARP")
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([1100.0, 700.0]),
+        centered: true,
+        ..Default::default()
+    };
+    if let Err(e) = eframe::run_native("GEN-LARP", options, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
+        let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
+        let _ = std::fs::write(dir.join("launcher-crash.txt"), format!("GEN-LARP could not open its window: {e}"));
+    }
+}

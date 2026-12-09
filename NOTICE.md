@@ -10,9 +10,9 @@ distributed under GPL-3.0-or-later (see `LICENSE`).
   (`crates/`, `apps/`, `shaders/`) as imported in the first commit.
 - **LarpCity / LARP**, GPL-3.0-or-later: the project VODKA is a fork of.
 - **VIctory / VIctory-NVIDIA**, GPL-3.0-or-later: the project LARP is a fork of.
-- **Genesis Engine** (this project's earlier engine): the launcher
-  (`launcher/`), the launcher's first-frame signal, and the features added in
-  later phases.
+- **Genesis Engine** (this project's earlier engine): the classic launcher
+  (`launcher/`, built as `GEN-LARP-classic.exe`), the launcher's first-frame
+  signal, and the features added in later phases.
 
 ## GEN-LARP's own changes
 
@@ -20,3 +20,11 @@ Every change since the first commit is GEN-LARP's own work; see `git log`.
 Phase 1: the GEN-LARP name and `gen-larp-engine.exe`, its own data folder
 (`%LOCALAPPDATA%\GEN-LARP`), the launcher from Genesis (`GEN-LARP.exe`), and
 the first-frame signal to the launcher (`FORGE_PRESENT_EVENT`).
+
+Phase 2: GEN-LARP's own launcher, written in Rust (`apps/launcher`, built as
+`GEN-LARP.exe`): a home screen with the game's own art read from the game's
+folder at run time (never copied or shipped), play time and history, settings
+and diagnostics pages, controller navigation, Arabic, and interface sounds
+synthesized in code. It uses egui/eframe (MIT or Apache-2.0), rodio (MIT or
+Apache-2.0), image (MIT or Apache-2.0), rfd (MIT), serde (MIT or Apache-2.0)
+and ar-reshaper (MIT).
