@@ -18,16 +18,30 @@ pub fn run(
     use larp_hle::{HleResolver, HostPolicy};
     use larp_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
+    // Honor Genesis Engine's `GENESIS_FPS` when `LARP_FRAME_RATE` is not explicitly set.
+    if std::env::var_os("LARP_FRAME_RATE").is_none()
+        && let Some(fps) = std::env::var_os("GENESIS_FPS").filter(|v| !v.is_empty())
+    {
+        // SAFETY: called on the main thread before spawning title threads.
+        unsafe { std::env::set_var("LARP_FRAME_RATE", fps) };
+    }
+
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
     let cfg = larp_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
-    match larp_game::identify(&hash) {
-        Some(build) => println!("build          {} ({hash})", build.label),
-        None => println!("build          unknown ({hash})"),
-    }
+    let build_label = match larp_game::identify(&hash) {
+        Some(build) => {
+            println!("build          {} ({hash})", build.label);
+            build.label
+        }
+        None => {
+            println!("build          unknown ({hash})");
+            "unknown"
+        }
+    };
 
     let images = cfg.cache_subdir("images")?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
@@ -78,11 +92,23 @@ pub fn run(
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
-    larp_hle::console::set(match console {
+    // Load settings.ini early so `Console::Auto` can select Series S for <=1080p
+    // (native 1080p UI plane, zero 2x UI zoom) and Series X for 1440p/4K.
+    larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    let output_size = larp_hle::settings::output_size();
+    let chosen_console = match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
-    });
-    println!("console        {}", larp_hle::console::current().name());
+        Console::Auto => match output_size {
+            Some((w, h)) if w <= 1920 && h <= 1080 => larp_hle::console::Console::SeriesS,
+            _ => larp_hle::console::Console::SeriesX,
+        },
+    };
+    larp_hle::console::set(chosen_console);
+    let console_name = larp_hle::console::current().name();
+    println!("console        {console_name}");
+    let report_path = crate::report::begin(exe, build_label, &hash, console_name);
+    crate::report::note(format!("mapped image at {:#x} (preferred {:#x})", image.base(), image.info().image_base));
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
@@ -117,6 +143,8 @@ pub fn run(
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if !execute {
         println!("not executing (pass --execute to start the title)");
+        let _ = crate::report::finish("dry-run (PE loaded and imports bound; --execute not passed)");
+        println!("report         {}", report_path.display());
         return Ok(());
     }
     // On-screen button prompts (PC keyboard key caps, PlayStation, or stock Xbox):
@@ -201,8 +229,10 @@ pub fn run(
     }
     // Which processors title threads run on, before anything starts one.
     larp_hle::modules::placement::start();
-    // The settings file before the hooks that read it.
-    larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    if let Some((w, h)) = output_size {
+        larp_hle::modules::d3d12x::set_display_size(w, h);
+    }
+    ui_pool(&hash, image.base());
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
@@ -261,8 +291,65 @@ pub fn run(
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    larp_hle::modules::d3d12x::save_pipeline_cache();
+    let _ = crate::report::finish(&format!("exited with code {code}"));
     println!("title exited with {code}");
+    println!("report         {}", report_path.display());
     Ok(())
+}
+
+/// Sizes the title's UI memory pool for custom output resolutions (such as
+/// `2560x1440` from `settings.ini` or `LARP_RESOLUTION`). Stock Series X/S
+/// values (`0x5200000` / `0x4000000` at RVA `0x247ad45`) overflow during
+/// System Init (`+0x247af2d`) when running at 1440p+ with custom settings.
+fn ui_pool(hash: &str, base: usize) {
+    if !hash.starts_with("b99f876b74d4a77f") {
+        return;
+    }
+    let Some((w, h)) = larp_hle::settings::output_size() else {
+        return;
+    };
+    let stock_x: u32 = 0x0520_0000;
+    let stock_s: u32 = 0x0400_0000;
+    let pixels = u64::from(w) * u64::from(h);
+    let base_pixels = 1920u64 * 1080u64;
+    if pixels > base_pixels {
+        let sized: u32 = if pixels <= 2560u64 * 1440u64 {
+            0x05e0_0000
+        } else {
+            let extra = ((pixels - base_pixels) * 8).div_ceil(0x20_0000) * 0x20_0000;
+            stock_x.saturating_add((extra as u32).min(0x04e0_0000)).max(0x05e0_0000)
+        };
+        let mut old = [0u8; 10];
+        old[0] = 0xb8;
+        old[1..5].copy_from_slice(&stock_x.to_le_bytes());
+        old[5] = 0xb9;
+        old[6..10].copy_from_slice(&stock_s.to_le_bytes());
+        let mut new = old;
+        new[1..5].copy_from_slice(&sized.to_le_bytes());
+        new[6..10].copy_from_slice(&sized.to_le_bytes());
+        // SAFETY: verified exact build hash and exact 10-byte instruction sequence at RVA 0x247ad45.
+        match unsafe { larp_loader::patch(base + 0x247_ad45, &old, &new) } {
+            Ok(()) => {
+                tracing::info!(
+                    "ui pool: sized {sized:#x} bytes for a {w}x{h} output (stock {stock_x:#x} / {stock_s:#x})"
+                );
+                crate::report::note(format!("ui pool sized {sized:#x} bytes for {w}x{h}"));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "ui pool: patch at +0x247ad45 did not match");
+            }
+        }
+    }
+    // Disable the developer slack check (`cmp rax, 0x1fffff; jbe +1; int3` at RVA 0x247af25)
+    // which traps with 0x80000003 whenever the UI pool has > 2 MiB of unused headroom left
+    // at non-stock output resolutions (such as 1920x1080 or 2560x1440 vs stock 3840x2160).
+    const SLACK_OLD: [u8; 9] = [0x48, 0x3d, 0xff, 0xff, 0x1f, 0x00, 0x76, 0x01, 0xcc];
+    const SLACK_NEW: [u8; 9] = [0x48, 0x3d, 0xff, 0xff, 0x1f, 0x00, 0x76, 0x01, 0x90];
+    // SAFETY: verified exact 9-byte sequence at RVA 0x247af25 for build b99f876b74d4a77f.
+    if let Err(e) = unsafe { larp_loader::patch(base + 0x247_af25, &SLACK_OLD, &SLACK_NEW) } {
+        tracing::warn!(error = %e, "ui pool: slack-check patch at +0x247af25 did not match");
+    }
 }
 
 /// The title's calls into the console's ray-tracing structure builder

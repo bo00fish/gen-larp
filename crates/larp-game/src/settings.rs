@@ -36,6 +36,8 @@ pub enum Target {
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
+    /// DLSS render preset (`larp_gpu::dlss::ask_preset`): 0 default (M), 5 E, 6 F, 10 J, 11 K, 13 M.
+    DlssPreset,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
@@ -47,6 +49,7 @@ pub enum Target {
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
+    /// Unlocks 3x / 4x multi-frame generation on RTX 40 / FSR cards
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
@@ -57,6 +60,8 @@ pub enum Target {
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
+    /// GEN-LARP (from Genesis): the cinematic grade after DLSS (`larp_gpu::cinematic::ask`): 0..=3.
+    CinematicGrade,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -76,6 +81,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::DlssPreset => Some("M (Transformer v2)"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
@@ -88,6 +94,7 @@ impl Target {
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
+            Target::CinematicGrade => Some("off"),
         }
     }
 
@@ -99,6 +106,7 @@ impl Target {
             Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::DlssPreset
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
@@ -108,7 +116,8 @@ impl Target {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => false,
+            | Target::Hdr
+            | Target::CinematicGrade => false,
         }
     }
 }
@@ -307,7 +316,16 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[
+            c("30", 30.0),
+            c("40", 40.0),
+            c("60", 60.0),
+            c("90", 90.0),
+            c("120", 120.0),
+            c("144", 144.0),
+            c("240", 240.0),
+            c("unlimited", 1000.0),
+        ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -315,9 +333,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, or AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "NVIDIA DLSS, DLSS 5 (loads runtime\\dlss5 swapper DLLs if present, else 310.9 Transformer), AMD FSR, or Off.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("dlss5", 3.0), c("fsr", 2.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -325,9 +343,11 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS or FSR upscales, each side as a part of the output's: quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
+        about: "Render size while DLSS or FSR upscales: DLAA 100%, ultra quality 77%, quality 67%, balanced 58%, performance 50%, ultra performance 33%.",
         target: Target::UpscalerScale,
         choices: &[
+            c("dlaa", 1.0),
+            c("ultra quality", 0.77),
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
             c("performance", 0.5),
@@ -335,6 +355,25 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("LARP_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "dlss_preset",
+        page: Page::Picture,
+        label: "DLSS preset",
+        about: "DLSS AI model preset: O/N/M (latest Transformer), L/K/J (Transformer), E/F (CNN lightweight).",
+        target: Target::DlssPreset,
+        choices: &[
+            c("O", 15.0),
+            c("N", 14.0),
+            c("M", 13.0),
+            c("L", 12.0),
+            c("K", 11.0),
+            c("J", 10.0),
+            c("E", 5.0),
+            c("F", 6.0),
+        ],
+        when: When::Reset,
+        env: Some("LARP_DLSS_PRESET"),
     },
     Setting {
         key: "upscaler_sharpening",
@@ -382,7 +421,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.",
+        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x). Enable FG Unlocker below to use 3x/4x on RTX 40 or FSR cards.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
         when: When::Now,
@@ -477,6 +516,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's shaders are translated with it once, at start"),
         env: Some("LARP_HEAT_HAZE"),
+    },
+    Setting {
+        key: "cinematic_grade",
+        page: Page::Picture,
+        label: "Cinematic lighting",
+        about: "GEN-LARP: a filmic grade on the GPU after DLSS: richer light, deeper shadows, sharper faces.",
+        target: Target::CinematicGrade,
+        choices: &[c("off", 0.0), c("filmic", 1.0), c("vivid", 2.0), c("photoreal", 3.0)],
+        when: When::Now,
+        env: Some("LARP_CINEMATIC_GRADE"),
     },
     Setting {
         key: "scaling_mode",

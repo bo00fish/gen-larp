@@ -1053,3 +1053,27 @@ mod tests {
         std::fs::remove_dir(root)
     }
 }
+
+/// GEN-LARP (`warm`, from Genesis): makes with every pipeline already on disk
+/// passed over ([`unless_on_disk`]); the creations passed over are not made.
+pub(crate) fn unless_on_disk_all<T>(make: impl FnOnce() -> T) -> (T, bool) {
+    unless_on_disk(true, make)
+}
+
+/// GEN-LARP (`warm`): waits until every blob queued for writing is written.
+pub(crate) fn flush_all() {
+    while COUNTS.queue.load(Acquire) > 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// GEN-LARP (run report): pipeline blob counts since the start:
+/// `(loaded_with_blob, made_without, written, written_bytes, refused_total)`.
+pub(crate) fn stats() -> (u64, u64, u64, u64, u64) {
+    let loaded: u64 = COUNTS.with_blob.iter().map(Timed::n).sum();
+    let made: u64 = COUNTS.without.iter().map(Timed::n).sum();
+    let written = COUNTS.written.load(Relaxed);
+    let written_bytes = COUNTS.written_bytes.load(Relaxed);
+    let refused: u64 = REFUSED.lock().unwrap_or_else(|e| e.into_inner()).values().sum();
+    (loaded, made, written, written_bytes, refused)
+}

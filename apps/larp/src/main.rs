@@ -12,10 +12,13 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod report;
 mod run;
 mod shader;
+mod study;
 mod subrender;
 mod translate;
+mod warm;
 
 use std::path::PathBuf;
 
@@ -130,7 +133,8 @@ enum Command {
         #[arg(long)]
         execute: bool,
         /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        /// `auto` picks Series S at <=1080p (native 1080p UI, no 2x zoom) and Series X above.
+        #[arg(long, value_enum, default_value_t = Console::Auto)]
         console: Console,
         /// Target in MB for lowering texture and geometry category budgets,
         /// relative to the console's streaming pool. The native total pool
@@ -147,6 +151,23 @@ enum Command {
         /// line; a title that relaunches itself passes some).
         #[arg(last = true)]
         title_args: Vec<String>,
+    },
+    /// Pre-translate recorded shaders and pre-compile missing host D3D12
+    /// pipelines into the cache before launching the game.
+    Warm {
+        /// Worker threads (default: 3/4 of logical cores, capped at 16).
+        #[arg(long)]
+        jobs: Option<usize>,
+        /// Ignore the saved warm stamp and re-verify every shader and pipeline.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Study an Xbox Series executable (read-only) and write a Markdown
+    /// subsystem/import coverage report.
+    Study {
+        exe: PathBuf,
+        /// Destination Markdown report (default: study/<exe>-study.md).
+        output: Option<PathBuf>,
     },
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
@@ -165,6 +186,7 @@ enum Unimplemented {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Console {
+    Auto,
     SeriesX,
     SeriesS,
 }
@@ -227,6 +249,8 @@ fn main() -> Result<()> {
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
+        Command::Warm { jobs, force } => warm::run(jobs, force),
+        Command::Study { exe, output } => study::run(&exe, output),
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
     }

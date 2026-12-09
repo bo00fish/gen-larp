@@ -66,6 +66,7 @@ pub fn wanted() -> bool {
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
 pub const FSR: u32 = 2;
+pub const DLSS5: u32 = 3;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
 
@@ -73,6 +74,20 @@ const DEFAULT: u32 = u32::MAX;
 /// output size (an `f32`'s bits).
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+/// DLSS render preset override (0 = env/default M, 1..=15 = A..=O).
+static ASKED_PRESET: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the DLSS render preset (0 = default M, 5 = E, 6 = F, 10 = J, 11 = K, 13 = M).
+pub fn ask_preset(preset: u32) {
+    ASKED_PRESET.store(preset.min(15), Relaxed);
+}
+
+fn active_preset(fallback: u32) -> u32 {
+    match ASKED_PRESET.load(Relaxed) {
+        0 => fallback,
+        p => p,
+    }
+}
 
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
@@ -104,7 +119,7 @@ const GRID: i32 = 16;
 /// Whether `upscaler` can answer in this run.
 fn ready(upscaler: u32) -> bool {
     match upscaler {
-        DLSS => NGX.get().is_some(),
+        DLSS | DLSS5 => NGX.get().is_some(),
         FSR => crate::fsr::ready(),
         _ => true,
     }
@@ -113,6 +128,7 @@ fn ready(upscaler: u32) -> bool {
 fn name(upscaler: u32) -> &'static str {
     match upscaler {
         DLSS => "DLSS",
+        DLSS5 => "DLSS 5",
         FSR => "FSR",
         _ => "the title's own",
     }
@@ -142,7 +158,7 @@ fn asked_for() -> u64 {
 /// number) for the default. From any thread, taken at the title's frame
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR)).unwrap_or(DEFAULT);
+    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DLSS5)).unwrap_or(DEFAULT);
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -192,8 +208,9 @@ pub fn status() -> String {
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
-    if matches!(asked, DLSS | FSR) && !ready(asked) {
-        let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
+    if matches!(asked, DLSS | DLSS5 | FSR) && !ready(asked) {
+        let slot = if asked == FSR { 1 } else { 0 };
+        let why = MISSING[slot].get().map_or("not readied", String::as_str);
         said.push(format!("{} not there: {why}.", name(asked)));
     }
     match TAKEN.load(Relaxed) {
@@ -202,6 +219,10 @@ pub fn status() -> String {
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
             DLSS => said.push("DLSS answers.".to_owned()),
+            DLSS5 => {
+                let p = NGX.get().map_or_else(|| "M".to_owned(), |n| preset_name(active_preset(n.preset)));
+                said.push(format!("DLSS 5 Transformer (Preset {p}) answers."));
+            }
             FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
             _ => {}
         },
@@ -1127,10 +1148,10 @@ fn once_failed(what: &str, result: u32) {
 /// ratio.
 fn perf_quality(ratio: f32) -> i32 {
     match ratio {
-        r if r >= 0.98 => 5,  // DLAA
-        r if r >= 0.65 => 2,  // MaxQuality (0.667)
+        r if r >= 0.98 => 5,  // DLAA (1.00)
+        r if r >= 0.65 => 2,  // MaxQuality (handles Quality 0.667 & Ultra Quality 0.77; NGX enum 4 returns 0xBAD00010)
         r if r >= 0.57 => 1,  // Balanced (0.58)
-        r if r >= 0.49 => 0,  // MaxPerf (0.5)
+        r if r >= 0.49 => 0,  // MaxPerf (0.50)
         _ => 3,               // UltraPerformance (0.333)
     }
 }
@@ -1209,7 +1230,8 @@ fn make_feature(
                 c"DLSS.Hint.Render.Preset.UltraPerformance",
                 c"DLSS.Hint.Render.Preset.UltraQuality",
             ],
-            ngx.preset,
+            // GEN-LARP: the preset asked for in the menu (Genesis), else the default.
+            active_preset(ngx.preset),
         )
     };
     for hint in hints {
@@ -1633,6 +1655,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             if let Some((src, strength, mode)) = sharpen_src {
                 crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
             }
+            // GEN-LARP: the cinematic grade (Genesis), after sharpening.
+            crate::cinematic::record_on_output(list, state, out);
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(

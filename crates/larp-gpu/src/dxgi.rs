@@ -219,15 +219,26 @@ struct Mode {
 }
 const _: () = assert!(size_of::<Mode>() == 32);
 
-/// The size of the display the console reports: 3840x2160 (a console
-/// reports the television it is plugged into: a Series X on a 1080p set
-/// lists a 1080p mode).
-/// shortcut: not yet the host display's own size; make it so once a title
-/// is seen to render for the mode it is given.
+/// Configured display mode override set from the title's output resolution
+/// (`settings::output_size()`), so a 1080p or 1440p run reports a matching
+/// display mode instead of 4K (preventing 2x-zoomed 4K UI on a 1080p buffer).
+static WANTED_SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// Sets the display mode size reported to the title via DXGI (`modes`).
+/// Call before the title creates its device/queries display modes.
+pub fn set_display_size(width: u32, height: u32) {
+    if width > 0 && height > 0 {
+        let _ = WANTED_SIZE.set((width, height));
+    }
+}
+
+/// The size of the display the console reports: matches the configured output
+/// resolution if set (a Series X on a 1080p display lists a 1080p mode),
+/// otherwise 3840x2160.
 fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let size = (3840, 2160);
+        let size = WANTED_SIZE.get().copied().unwrap_or((3840, 2160));
         tracing::info!(width = size.0, height = size.1, "display: the mode reported to the title");
         size
     })
@@ -248,26 +259,30 @@ extern "system" fn modes(
     let Some(count) = (unsafe { count.as_mut() }) else {
         return E_INVALIDARG;
     };
+    const RATES: [u32; 3] = [60, 120, 240];
     if out.is_null() {
-        *count = 1;
+        *count = RATES.len() as u32;
         return S_OK;
     }
-    if *count < 1 {
+    if (*count as usize) < RATES.len() {
+        *count = RATES.len() as u32;
         return MORE_DATA;
     }
-    *count = 1;
+    *count = RATES.len() as u32;
     let (width, height) = display_size();
-    let mode = Mode {
-        width,
-        height,
-        refresh: [60, 1],
-        format: 0,
-        scanlines: 1, // progressive
-        scaling: 0,
-        flags: 0,
-    };
-    // SAFETY: checked non-null; room for `count` >= 1 modes.
-    unsafe { out.write(mode) };
+    for (i, &hz) in RATES.iter().enumerate() {
+        let mode = Mode {
+            width,
+            height,
+            refresh: [hz, 1],
+            format: 0,
+            scanlines: 1, // progressive
+            scaling: 0,
+            flags: 0,
+        };
+        // SAFETY: checked non-null; room for `count` >= RATES.len() modes.
+        unsafe { out.add(i).write(mode) };
+    }
     S_OK
 }
 

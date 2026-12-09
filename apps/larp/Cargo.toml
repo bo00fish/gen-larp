@@ -1,6 +1,6 @@
 [package]
 name = "larp"
-description = "Command-line front end: inspect, census, convert, run."
+description = "Genesis Engine command-line front end: inspect, census, convert, run."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

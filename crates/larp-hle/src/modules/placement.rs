@@ -257,10 +257,58 @@ fn mode() -> Mode {
     })
 }
 
+/// Raises process scheduling priority to `ABOVE_NORMAL_PRIORITY_CLASS` and
+/// disables Windows 11 EcoQoS / Power Throttling so game and recording threads
+/// keep full CPU boost clocks without background tasks stealing quanta.
+fn boost_process_scheduling() {
+    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+    const PROCESS_POWER_THROTTLING: i32 = 4;
+    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+    let set_priority = host!("kernel32.dll", "SetPriorityClass": extern "system" fn(*mut c_void, u32) -> i32);
+    let prio_ok = set_priority(process, ABOVE_NORMAL_PRIORITY_CLASS) != 0;
+    let set_info = host!(
+        "kernel32.dll",
+        "SetProcessInformation": extern "system" fn(*mut c_void, i32, *const c_void, u32) -> i32
+    );
+    let state = ProcessPowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        state_mask: 0,
+    };
+    let throttle_off = set_info(
+        process,
+        PROCESS_POWER_THROTTLING,
+        (&raw const state).cast::<c_void>(),
+        size_of::<ProcessPowerThrottlingState>() as u32,
+    ) != 0;
+    // Per-Monitor DPI Aware V2 (-4) so Windows never stretches/zooms the game
+    // window on high-DPI displays or misreports monitor dimensions.
+    let set_dpi = host!(
+        "user32.dll",
+        "SetProcessDpiAwarenessContext": extern "system" fn(*mut c_void) -> i32
+    );
+    let dpi_aware = set_dpi((-4isize) as *mut c_void) != 0;
+    tracing::info!(
+        above_normal_priority = prio_ok,
+        power_throttling_disabled = throttle_off,
+        per_monitor_dpi_v2 = dpi_aware,
+        "process scheduling: boosted for smooth gameplay"
+    );
+}
+
 /// Reads the mode and, in [`Mode::Fast`], which processors threads are
 /// bound to, and has the layer's frame threads bound as they start. Called
 /// once, before any title code runs.
 pub fn start() {
+    boost_process_scheduling();
     if bound_to().is_some() {
         larp_gpu::on_frame_thread(frame_thread);
         #[cfg(feature = "diagnostics")]

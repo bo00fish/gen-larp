@@ -1122,7 +1122,7 @@ internal sealed class ForgeDesktop : Window
             string presentEventName = "Local\\ForgePresent-" + Guid.NewGuid().ToString("N");
 
             string consoleArg = useLarp124 ? ResolveConsoleForLarp124(eng) : GetOpt(eng, "console", "auto");
-            if (!useLarp124 && consoleArg != "series-s" && consoleArg != "series-x") consoleArg = "series-s"; // GEN-LARP: the engine takes series-x or series-s; "auto" is Series S, as Genesis chose on this PC
+            if (!useLarp124 && consoleArg != "auto" && consoleArg != "series-s" && consoleArg != "series-x") consoleArg = "auto"; // GEN-LARP: auto = Series S up to 1080p, else Series X
             string budget = GetOpt(eng, "stream_budget", "default");
             string cardBudget = GetOpt(eng, "cardBudget", "default");
             bool skipIntro = GetOpt(eng, "skipIntro", "on") != "off";

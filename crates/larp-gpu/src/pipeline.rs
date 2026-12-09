@@ -969,6 +969,13 @@ mod created;
 pub(crate) mod host;
 pub(crate) mod samplers;
 mod make;
+mod warm;
+
+pub use warm::{WarmReport, warm};
+
+pub(crate) fn blob_stats() -> (u64, u64, u64, u64, u64) {
+    blobs::stats()
+}
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.

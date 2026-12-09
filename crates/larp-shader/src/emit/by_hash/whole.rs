@@ -244,4 +244,8 @@
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
+    // CS_RTConstantCostShadowsTileClassificationNormalCones (larpcity/larp #2806, #2941): the local-light
+    // shadow tile classifier that `rt_local_shadows` medium and above runs. Its tile results are wave-wide
+    // values; each 32-lane host wave on its own draws flat 16 px blocks in horizontal bands under local lights.
+    (0x2620_6188_6907_2a85, Rule::WaveWide),
 ]

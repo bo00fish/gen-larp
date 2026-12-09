@@ -173,6 +173,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" if s.target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
+            "3" if s.target == Target::Upscaler => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -221,6 +222,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
+        Target::DlssPreset | Target::CinematicGrade => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -238,13 +240,14 @@ fn ours(target: Target, value: Option<f64>) {
     match target {
         Target::Reflex => reflex::set(match value {
             Some(0.0) => Mode::Off,
-            Some(2.0) => Mode::Boost,
-            _ => Mode::On,
+            Some(1.0) => Mode::On,
+            _ => Mode::Boost,
         }),
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
+        Target::DlssPreset => larp_gpu::dlss::ask_preset(value.unwrap_or(0.0) as u32),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
@@ -267,6 +270,7 @@ fn ours(target: Target, value: Option<f64>) {
         // Borderless fullscreen by default unless windowed is chosen.
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
+        Target::CinematicGrade => larp_gpu::cinematic::ask(value.unwrap_or(0.0) as u32),
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
 }
@@ -277,14 +281,14 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
+        Target::Upscaler | Target::UpscalerScale | Target::DlssPreset => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
-        Target::FirstPerson | Target::ScreenEffect(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::FirstPerson | Target::ScreenEffect(_) | Target::CinematicGrade | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -600,6 +604,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::DlssPreset
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
@@ -609,7 +614,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => None,
+            | Target::Hdr
+            | Target::CinematicGrade => None,
         }
     }
 }
@@ -628,10 +634,19 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 let (w, h) = size_of(v);
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));
+                // Enable the separate UI plane (+0x638 = true) with 4K virtual UI bounds
+                // (+0x63C/+0x640 = 3840x2160) for any sub-4K output so Series X and custom
+                // resolutions (720p/936p/1080p/1440p) never render 2x-zoomed HUD/menus (PR #1024).
+                if (w, h) != (3840, 2160) {
+                    write(block, 0x638, Kind::Bool, 1.0);
+                    write(block, 0x63C, Kind::U32, 3840.0);
+                    write(block, 0x640, Kind::U32, 2160.0);
+                }
             }
             Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::DlssPreset
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
@@ -641,7 +656,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => {}
+            | Target::Hdr
+            | Target::CinematicGrade => {}
         }
     }
 }
@@ -658,6 +674,26 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    if first {
+        let mut pairs = Vec::new();
+        // Scan settings block for any (w, h) resolution pairs (e.g. 3840x2160, 2560x1440, 1920x1080)
+        // for UI/display diagnostics.
+        for off in (0..BLOCK_SIZE.saturating_sub(8)).step_by(4) {
+            // SAFETY: within BLOCK_SIZE.
+            let (a, b) = unsafe {
+                (
+                    block.add(off).cast::<u32>().read_unaligned(),
+                    block.add(off + 4).cast::<u32>().read_unaligned(),
+                )
+            };
+            if matches!((a, b), (3840, 2160) | (2560, 1440) | (1920, 1080) | (1664, 936) | (1280, 720)) {
+                pairs.push(format!("{off:#x}={a}x{b}"));
+            }
+        }
+        if !pairs.is_empty() {
+            tracing::info!(pairs = %pairs.join(", "), "settings block: resolution pairs before our apply");
+        }
+    }
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
@@ -665,7 +701,9 @@ pub unsafe fn applying(block: *mut u8) {
             continue;
         };
         match o.written() {
-            None => o.title = Some(was),
+            None => {
+                o.title = Some(was);
+            }
             Some(v) => {
                 if first {
                     o.title = Some(was);
