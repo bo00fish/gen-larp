@@ -71,7 +71,19 @@ internal sealed class ForgeDesktop : Window
         {
             return RunSelfCheck();
         }
-        return new Application().Run(new ForgeDesktop());
+        try
+        {
+            return new Application().Run(new ForgeDesktop());
+        }
+        catch (Exception e)
+        {
+            // GEN-LARP: a launcher that fails to start says why instead of closing silently.
+            string log = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "launcher-crash.txt");
+            try { File.WriteAllText(log, DateTime.Now.ToString("s") + Environment.NewLine + e, new UTF8Encoding(false)); } catch { }
+            MessageBox.Show("GEN-LARP could not start:" + Environment.NewLine + Environment.NewLine + e.Message + Environment.NewLine + Environment.NewLine + "Details: " + log,
+                "GEN-LARP", MessageBoxButton.OK, MessageBoxImage.Error);
+            return 3;
+        }
     }
 
     // GEN-LARP: finds a folder beside this one or beside any parent folder.
