@@ -37,9 +37,9 @@ static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimallo
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "gen-larp",
     version,
-    about = "VODKA — Run an Xbox Series title natively on Windows"
+    about = "GEN-LARP — Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]

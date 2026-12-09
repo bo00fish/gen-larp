@@ -1,0 +1,59 @@
+{
+  "language": "ar",
+  "direction": "rtl",
+  "strings": {
+    "pause": {
+      "Resume": "متابعة اللعب",
+      "Resume Game": "متابعة اللعب",
+      "Map": "الخريطة",
+      "Settings": "الإعدادات",
+      "Game": "اللعبة",
+      "Online": "اللعب عبر الإنترنت",
+      "Load Game": "تحميل اللعبة",
+      "Save Game": "حفظ اللعبة",
+      "Restart Checkpoint": "إعادة نقطة الحفظ الأخيرة",
+      "Exit Game": "الخروج من اللعبة"
+    },
+    "map": {
+      "Legend": "دليل الرموز",
+      "Waypoint": "علامة الوجهة",
+      "Set Waypoint": "تحديد الوجهة",
+      "Remove Waypoint": "إزالة علامة الوجهة",
+      "Current Location": "الموقع الحالي",
+      "Points of Interest": "أماكن مهمة",
+      "Zoom In": "تكبير",
+      "Zoom Out": "تصغير",
+      "Center Map": "توسيط الخريطة"
+    },
+    "settings": {
+      "Controls": "التحكم",
+      "Controller": "يد التحكم",
+      "Display": "العرض",
+      "Graphics": "الرسومات",
+      "Audio": "الصوت",
+      "Camera": "الكاميرا",
+      "Accessibility": "إمكانية الوصول",
+      "User Interface": "واجهة المستخدم",
+      "Language": "اللغة",
+      "Brightness": "السطوع",
+      "Contrast": "التباين",
+      "Master Volume": "مستوى الصوت العام",
+      "Music Volume": "مستوى صوت الموسيقى",
+      "Graphics Mode": "وضع الرسومات",
+      "Performance": "الأداء",
+      "Fidelity": "جودة الصورة",
+      "Restore Defaults": "استعادة الإعدادات الافتراضية"
+    },
+    "common": {
+      "Apply": "تطبيق",
+      "Confirm": "تأكيد",
+      "Cancel": "إلغاء",
+      "Back": "رجوع",
+      "Select": "اختيار",
+      "On": "تشغيل",
+      "Off": "إيقاف",
+      "Yes": "نعم",
+      "No": "لا"
+    }
+  }
+}

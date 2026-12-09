@@ -14319,12 +14319,35 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
     }
 }
 
+/// GEN-LARP: signals the launcher's named event (`FORGE_PRESENT_EVENT`) on the
+/// first frame shown, so it can hand over from its loading screen to the game.
+fn signal_launcher_present() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(name) = std::env::var("FORGE_PRESENT_EVENT") else { return };
+        if name.trim().is_empty() {
+            return;
+        }
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: a NUL-terminated UTF-16 name; the handle is closed after use.
+        unsafe {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+            if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    });
+}
+
 /// The result of a swap chain's Present: one other than plain success is
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT) {
     crate::overlay::perf::presented();
     if result.0 == 0 {
+        signal_launcher_present();
         return;
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
