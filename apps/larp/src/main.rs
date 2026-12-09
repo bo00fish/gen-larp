@@ -37,7 +37,7 @@ static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimallo
 
 #[derive(Parser)]
 #[command(
-    name = "gen-larp",
+    name = "gen-larp-engine",
     version,
     about = "GEN-LARP — Run an Xbox Series title natively on Windows"
 )]

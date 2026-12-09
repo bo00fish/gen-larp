@@ -101,7 +101,7 @@ internal sealed class ForgeDesktop : Window
     {
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
         string launcher = Path.Combine(baseDir, "launcher");
-        string engine = Path.Combine(baseDir, "gen-larp.exe");
+        string engine = Path.Combine(baseDir, "gen-larp-engine.exe");
         string sigPath = Path.Combine(launcher, "startup-signature.svg");
         string htmlPath = Path.Combine(launcher, "index.html");
         string settingsPath = Path.Combine(
@@ -128,7 +128,7 @@ internal sealed class ForgeDesktop : Window
         root = AppDomain.CurrentDomain.BaseDirectory;
         launcherDir = Directory.Exists(Path.Combine(root, "launcher")) ? Path.Combine(root, "launcher") : root;
         releaseDir = root;
-        genesisExe = Path.Combine(releaseDir, "gen-larp.exe");
+        genesisExe = Path.Combine(releaseDir, "gen-larp-engine.exe");
         runtimeDir = root;
         larp124Dir = Path.Combine(runtimeDir, "larp-v124", "bin");
         larp124Exe = Path.Combine(larp124Dir, "larp.exe");

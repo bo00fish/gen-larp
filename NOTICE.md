@@ -17,6 +17,6 @@ distributed under GPL-3.0-or-later (see `LICENSE`).
 ## GEN-LARP's own changes
 
 Every change since the first commit is GEN-LARP's own work; see `git log`.
-Phase 1: the GEN-LARP name and `gen-larp.exe`, its own data folder
+Phase 1: the GEN-LARP name and `gen-larp-engine.exe`, its own data folder
 (`%LOCALAPPDATA%\GEN-LARP`), the launcher from Genesis (`GEN-LARP.exe`), and
 the first-frame signal to the launcher (`FORGE_PRESENT_EVENT`).

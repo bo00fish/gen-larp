@@ -1,4 +1,4 @@
-# Compiles GEN-LARP.exe into ..\..\APP (beside gen-larp.exe) using the built-in .NET 4.x csc.exe.
+# Compiles GEN-LARP.exe into ..\..\APP (beside gen-larp-engine.exe) using the built-in .NET 4.x csc.exe.
 $ErrorActionPreference = 'Stop'
 $launcherDir = $PSScriptRoot
 $rootDir = Join-Path (Split-Path -Parent (Split-Path -Parent $launcherDir)) 'APP'
