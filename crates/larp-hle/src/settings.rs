@@ -23,7 +23,9 @@
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
 mod file;
+mod groups;
 mod menu;
+mod sound;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

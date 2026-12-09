@@ -9,6 +9,10 @@ use rodio::{Decoder, MixerDeviceSink, Player, Source};
 
 const RATE: u32 = 48_000;
 
+/// The music's loudness, 30 on a scale of 100 as the ear hears it (the
+/// ear follows the square of the amplitude, roughly).
+const MUSIC_VOLUME: f32 = 0.30 * 0.30;
+
 #[derive(Clone, Copy)]
 pub enum Sound {
     /// Focus moved to the next tile or row.
@@ -21,8 +25,6 @@ pub enum Sound {
     Back,
     /// The game starts: a slow, rising swell.
     Launch,
-    /// The launcher opened.
-    Hello,
     /// Not possible.
     Deny,
 }
@@ -103,13 +105,6 @@ fn make(sound: Sound) -> Vec<f32> {
                 partial(&mut b, f, at, 0.055, 0.7);
             }
         }
-        Sound::Hello => {
-            b = len(1.8);
-            breath(&mut b, 0.05, 400.0, 2500.0, 0.5);
-            for (f, at) in [(659.25, 0.2), (987.77, 0.32), (1318.5, 0.44)] {
-                partial(&mut b, f, at, 0.05, 0.5);
-            }
-        }
         Sound::Deny => {
             b = len(0.25);
             partial(&mut b, 330.0, 0.0, 0.12, 0.04);
@@ -119,7 +114,7 @@ fn make(sound: Sound) -> Vec<f32> {
     b
 }
 
-const ALL: [Sound; 7] = [Sound::Move, Sound::Tick, Sound::Select, Sound::Back, Sound::Launch, Sound::Hello, Sound::Deny];
+const ALL: [Sound; 6] = [Sound::Move, Sound::Tick, Sound::Select, Sound::Back, Sound::Launch, Sound::Deny];
 
 impl Audio {
     pub fn new(assets: &std::path::Path, muted: bool) -> Option<Audio> {
@@ -151,7 +146,7 @@ impl Audio {
         let Ok(f) = std::fs::File::open(&file) else { return };
         let Ok(decoder) = Decoder::new_looped(std::io::BufReader::new(f)) else { return };
         let player = Player::connect_new(self.sink.mixer());
-        player.set_volume(0.30);
+        player.set_volume(MUSIC_VOLUME);
         player.append(decoder.fade_in(Duration::from_millis(1500)));
         self.music = Some((track, player));
     }

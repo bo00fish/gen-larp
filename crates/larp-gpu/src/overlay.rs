@@ -15,8 +15,10 @@
 //! on the recording threads. The performance panel is rasterized and
 //! uploaded by its own worker, so a present only records the copy.
 
+pub mod bench;
 mod font;
 pub mod perf;
+pub mod screen;
 
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,9 +170,31 @@ pub(crate) fn hide_top() {
     take_away(Place::Top);
 }
 
-/// Whether a panel is to be drawn.
+/// Whether a panel or the full-screen menu is to be drawn.
 pub(crate) fn shown() -> bool {
-    SHOWN.load(Ordering::Acquire)
+    SHOWN.load(Ordering::Acquire) || screen::shown()
+}
+
+/// Records into `list` what of the layer shows over `back`: the
+/// full-screen menu and notices (drawn, `back` a render target), then the
+/// panels (copied, `back` a copy destination). `to` moves `back` into a
+/// state. Returns what the list reads, kept until it has run.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_all(
+    host: &crate::host::Host,
+    list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+    back: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    width: u32,
+    height: u32,
+    to: &mut dyn FnMut(windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES),
+) -> Option<Vec<windows::Win32::Graphics::Direct3D12::ID3D12Resource>> {
+    let mut keep = screen::record(host, list, back, format, width, height, to).unwrap_or_default();
+    if SHOWN.load(Ordering::Acquire) {
+        to(windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_DEST);
+        keep.extend(record(host, list, back, format, width, height).unwrap_or_default());
+    }
+    (!keep.is_empty()).then_some(keep)
 }
 
 /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a

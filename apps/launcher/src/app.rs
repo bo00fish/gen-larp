@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, TextureHandle, pos2, vec2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, TextureHandle, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{Audio, Sound, Track};
@@ -111,7 +111,6 @@ impl App {
         crate::text::set_arabic(prefs.arabic);
         let mut audio = Audio::new(&paths.assets, prefs.muted);
         if let Some(a) = audio.as_mut() {
-            a.play(Sound::Hello);
             a.music(Some(Track::Menu));
         }
         let mut app = App {
@@ -240,8 +239,40 @@ impl App {
         if !rewarm_only && opt(&self.engine, "fullscreen", "on") == "on" {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
-        let req = launch::Request { engine: self.engine.clone(), game_exe: folder.join(game::EXE), rewarm_only, window: self.window };
+        let summary = self.run_summary();
+        let req = launch::Request { engine: self.engine.clone(), game_exe: folder.join(game::EXE), rewarm_only, window: self.window, summary };
         self.launch = Some(launch::start(self.paths.clone(), req, ctx.clone()));
+    }
+
+    /// What this run is started with, for the game's menu (its "This run"
+    /// tab): "name=value" parts joined by "|". The quality preset is the one
+    /// whose values all match the settings, else "Custom".
+    fn run_summary(&self) -> String {
+        let preset = self
+            .catalog
+            .presets
+            .iter()
+            .find(|(_, p)| {
+                p.larp().iter().all(|(k, v)| config::opt(&self.larp, k, "default") == *v)
+                    && p.engine().iter().all(|(k, v)| config::opt(&self.engine, k, "default") == *v)
+            })
+            .map_or_else(|| "Custom".to_owned(), |(_, p)| p.name_en.clone());
+        let e = |k: &str, d: &str| config::opt(&self.engine, k, d);
+        [
+            ("Quality preset", preset),
+            ("Console profile", e("console", "auto")),
+            ("Fullscreen", e("fullscreen", "on")),
+            ("CPU cores", e("cores", "fast")),
+            ("Recording threads", e("recording_threads", "8")),
+            ("Streaming budget", e("stream_budget", "default")),
+            ("Button prompts", e("buttonPrompts", "auto")),
+            ("Trainer", e("trainer", "on")),
+            ("Performance overlay", e("benchmarkOverlay", "off")),
+        ]
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("|")
     }
 
     fn mark_changed(&mut self) {
@@ -816,7 +847,10 @@ impl App {
             T_FOLDER => t("Change game folder"),
             _ => t("Open"),
         };
-        let pw = (d::text_width(p, &primary, 21.0, Weight::Semi) + 96.0).max(210.0);
+        let with_icon = self.tile == T_GAME && self.folder.is_some();
+        let label_w = d::text_width(p, &primary, 21.0, Weight::Semi);
+        let content_w = label_w + if with_icon { 30.0 } else { 0.0 };
+        let pw = (content_w + 88.0).max(200.0);
         let play = Rect::from_min_size(pos2(left, by), vec2(pw, 58.0));
         let focus0 = ctx.animate_value_with_time(egui::Id::unique("act0"), if self.zone == Zone::Actions && self.action == 0 { 1.0 } else { 0.0 }, 0.18);
         let play_ok = self.tile != T_GAME || self.folder.is_none() || self.ready();
@@ -832,12 +866,13 @@ impl App {
         let grow = play.expand(3.0 * focus0);
         d::shadow(p, grow, 29.0, 0.8);
         p.rect_filled(grow, d::radius(29.0 + 3.0 * focus0), if play_ok { d::white(enter) } else { d::white(0.35 * enter) });
-        if self.tile == T_GAME && self.folder.is_some() {
-            d::icon(p, Rect::from_center_size(pos2(grow.left() + 38.0, grow.center().y), vec2(26.0, 26.0)), Icon::Play, d::NIGHT);
-            d::text(p, pos2(grow.left() + 62.0, grow.center().y), Align2::LEFT_CENTER, &primary, 21.0, Weight::Semi, d::NIGHT);
-        } else {
-            d::text(p, grow.center(), Align2::CENTER_CENTER, &primary, 21.0, Weight::Semi, d::NIGHT);
+        // The icon and the word as one group, in the middle of the button.
+        let start = grow.center().x - content_w / 2.0;
+        if with_icon {
+            d::icon(p, Rect::from_center_size(pos2(start + 9.0, grow.center().y), vec2(22.0, 22.0)), Icon::Play, d::NIGHT);
         }
+        let tx = start + if with_icon { 30.0 } else { 0.0 };
+        d::text_mid(p, pos2(tx, grow.center().y), Align2::LEFT_CENTER, &primary, 21.0, Weight::Semi, d::NIGHT);
         d::ring(p, grow, 29.0, focus0 * enter);
         let mut status_x = play.right() + 28.0;
         if self.actions() > 1 {
@@ -1096,9 +1131,15 @@ impl App {
         let y = screen.bottom() - 40.0;
         let mut x = screen.right() - MARGIN;
         let mut hint = |glyph: &str, words: String| {
-            let r = d::text(p, pos2(x, y), Align2::RIGHT_CENTER, &words, 15.0, Weight::Regular, d::SUB);
-            let w = d::button_glyph(p, pos2(r.left() - 22.0, y), glyph, d::SUB);
-            x = r.left() - 22.0 - w / 2.0 - 26.0;
+            let r = if words.is_empty() {
+                Rect::from_min_size(pos2(x, y), Vec2::ZERO)
+            } else {
+                d::text_mid(p, pos2(x, y), Align2::RIGHT_CENTER, &words, 15.0, Weight::Regular, d::SUB)
+            };
+            let gap = if words.is_empty() { 0.0 } else { 10.0 };
+            let half = if glyph.chars().count() > 1 { 18.0 } else { 12.0 };
+            let w = d::button_glyph(p, pos2(r.left() - gap - half, y), glyph, d::SUB);
+            x = r.left() - gap - w - 28.0;
         };
         if self.page != Page::Home || self.zone == Zone::Actions {
             hint("B", t("Back"));
@@ -1169,7 +1210,7 @@ impl App {
         }
         d::text(p, pos2(bar.left(), bar.bottom() + 16.0), Align2::LEFT_TOP, &self.progress.detail, 14.0, Weight::Regular, d::fade(d::SUB, ui_a));
         let r = d::text(p, pos2(bar.right(), bar.bottom() + 26.0), Align2::RIGHT_CENTER, &crate::text::t("Cancel"), 14.0, Weight::Regular, d::fade(d::SUB, ui_a));
-        d::button_glyph(p, pos2(r.left() - 22.0, r.center().y), "B", d::fade(d::SUB, ui_a));
+        d::button_glyph(p, pos2(r.left() - 22.0, r.center().y + 1.0), "B", d::fade(d::SUB, ui_a));
         d::spaced(p, pos2(screen.left() + MARGIN, screen.top() + 44.0), Align2::LEFT_CENTER, "GEN-LARP", 19.0, Weight::Semi, d::white(ui_a), 4.0);
     }
 }

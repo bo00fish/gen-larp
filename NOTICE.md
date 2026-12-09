@@ -11,8 +11,9 @@ distributed under GPL-3.0-or-later (see `LICENSE`).
 - **LarpCity / LARP**, GPL-3.0-or-later: the project VODKA is a fork of.
 - **VIctory / VIctory-NVIDIA**, GPL-3.0-or-later: the project LARP is a fork of.
 - **Genesis Engine** (this project's earlier engine): the classic launcher
-  (`launcher/`, built as `GEN-LARP-classic.exe`), the launcher's first-frame
-  signal, and the features added in later phases.
+  (source kept in `launcher/`; no longer shipped, replaced by the Rust
+  launcher), the launcher's first-frame signal, and the features added in
+  later phases.
 
 ## GEN-LARP's own changes
 
@@ -28,3 +29,11 @@ and diagnostics pages, controller navigation, Arabic, and interface sounds
 synthesized in code. It uses egui/eframe (MIT or Apache-2.0), rodio (MIT or
 Apache-2.0), image (MIT or Apache-2.0), rfd (MIT), serde (MIT or Apache-2.0)
 and ar-reshaper (MIT).
+
+Phase 2, the game's menu: the F10 menu is drawn full-screen in the
+launcher's look (`crates/larp-gpu/src/overlay/screen.rs`, tiny-skia and
+fontdue, BSD-3-Clause and MIT/Apache-2.0), grouped as the launcher groups
+its options, with a Game tab (what this run plays with, resume, quit), an
+in-game benchmark (`overlay/bench.rs`) whose result the launcher shows, a
+hint at the start on how to open the menu and quit, and menu sounds made in
+code (`crates/larp-hle/src/settings/sound.rs`).

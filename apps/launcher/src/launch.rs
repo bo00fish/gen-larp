@@ -43,6 +43,8 @@ pub struct Request {
     /// Only the warm-up, forced, without running the game.
     pub rewarm_only: bool,
     pub window: isize,
+    /// What the run is started with, for the game's menu (`GEN_LARP_RUN`).
+    pub summary: String,
 }
 
 pub fn start(paths: Arc<Paths>, req: Request, ctx: egui::Context) -> Launch {
@@ -346,7 +348,7 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
         console = "auto".into();
     }
     let mut args: Vec<String> =
-        vec!["run".into(), req.game_exe.to_string_lossy().into_owned(), "--execute".into(), "--console".into(), console];
+        vec!["run".into(), req.game_exe.to_string_lossy().into_owned(), "--execute".into(), "--console".into(), console.clone()];
     let budget = opt(eng, "stream_budget", "default");
     if budget != "default" {
         args.extend(["--stream-budget".into(), budget]);
@@ -361,6 +363,8 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     // SAFETY: a new named, manual-reset event; closed below.
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
     let mut cmd = command(paths, eng, &args);
+    let summary: Vec<&str> = req.summary.split('|').filter(|l| !l.starts_with("Console profile")).collect();
+    cmd.env("GEN_LARP_RUN", format!("Console profile={console}|{}", summary.join("|")));
     cmd.env("FORGE_PRESENT_EVENT", &event_name);
 
     let log_path = paths.logs.join("play.log");

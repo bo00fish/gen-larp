@@ -3,17 +3,20 @@
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
 //! until everything is let go after it closes, the title is given no pad
-//! or keyboard input. Drawn by `larp_gpu::overlay`.
+//! or keyboard input. Drawn full-screen by `larp_gpu::overlay::screen`,
+//! in the GEN-LARP launcher's look, with its sounds (`super::sound`).
 
 use std::time::{Duration, Instant};
 
-use larp_game::settings::{Page, Target, When};
-use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
+use larp_game::settings::{Target, When};
+use larp_gpu::overlay::screen::{Details, Ink, Item, Screen};
+use larp_gpu::overlay::{self, bench};
 
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
-use super::{Pick, QUEUED, State, file, save, state};
+use super::sound::{self, Sound};
+use super::{Opt, Pick, QUEUED, State, file, groups, save, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -33,20 +36,19 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 
-const COLUMNS: u16 = 76;
 /// Options shown at once; the list scrolls past them.
-const VISIBLE: usize = 14;
-const LABEL_AT: u16 = 2;
-const VALUE_AT: u16 = 34;
-const WHEN_AT: u16 = 60;
-/// Rows of the selected option's description.
-const ABOUT_ROWS: usize = 2;
-/// Rows of when its change takes effect.
-const EFFECT_ROWS: usize = 2;
+const VISIBLE: usize = overlay::screen::ROWS;
 
-const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
-const CONTROLS_PAGE: usize = 2;
-const PAGE_COUNT: usize = 3;
+/// The pages (tabs): the game, the launcher's five groups of options, the
+/// controls and the benchmark.
+const GAME_PAGE: usize = 0;
+const FIRST_GROUP: usize = 1;
+const CONTROLS_PAGE: usize = FIRST_GROUP + groups::GROUPS.len();
+const BENCH_PAGE: usize = CONTROLS_PAGE + 1;
+const PAGE_COUNT: usize = BENCH_PAGE + 1;
+
+/// The benchmark's lengths, in seconds.
+const BENCH_LENGTHS: [u32; 4] = [30, 60, 120, 180];
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -104,7 +106,6 @@ struct Rebind {
     wait_release: bool,
 }
 
-#[derive(Default)]
 pub(super) struct Menu {
     open: bool,
     page: usize,
@@ -126,14 +127,42 @@ pub(super) struct Menu {
     swallow: bool,
     /// A line for the next panel (status / feedback note).
     note: Option<String>,
+    /// The benchmark's length, an index into [`BENCH_LENGTHS`].
+    bench_len: usize,
+    /// "Quit game" was chosen once: chosen again, the game ends.
+    quit_armed: bool,
 }
 
-/// The options of settings page `page`, by index into the state's: not one given
-/// at the launch alone.
+impl Default for Menu {
+    fn default() -> Menu {
+        Menu {
+            open: false,
+            // The first group of options (picture) the first time.
+            page: FIRST_GROUP,
+            cursor: [0; PAGE_COUNT],
+            top: [0; PAGE_COUNT],
+            edit: None,
+            rebind: None,
+            rebind_swallow: false,
+            held: 0,
+            repeat: None,
+            swallow: false,
+            note: None,
+            bench_len: 1,
+            quit_armed: false,
+        }
+    }
+}
+
+/// The options of group page `page`, by index into the state's, in the
+/// launcher's groups (`groups`); one given at the launch alone shows
+/// locked.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
-    (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch())
-        .collect()
+    let Some(group) = page.checked_sub(FIRST_GROUP).filter(|g| *g < groups::GROUPS.len()) else { return Vec::new() };
+    let mut list: Vec<usize> = (0..s.opts.len()).filter(|&i| groups::of(s.opts[i].def.key).0 == group).collect();
+    // What is given at the launch alone first.
+    list.sort_by_key(|&i| !s.opts[i].def.at_launch());
+    list
 }
 
 fn index(pick: Pick) -> usize {
@@ -237,10 +266,13 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     if pressed & TOGGLE != 0 {
         if s.menu.open {
             close(s);
+            sound::play(Sound::Back);
         } else {
             s.menu.open = true;
             s.menu.swallow = false;
+            s.menu.quit_armed = false;
             show(s);
+            sound::play(Sound::Open);
         }
         return true;
     }
@@ -266,7 +298,27 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         _ => {}
     }
     if act != 0 {
+        let before = (s.menu.page, s.menu.cursor, s.menu.edit, s.menu.rebind.is_some(), s.menu.quit_armed);
         act_on(s, act);
+        let after = (s.menu.page, s.menu.cursor, s.menu.edit, s.menu.rebind.is_some(), s.menu.quit_armed);
+        let sound = if !s.menu.open {
+            Some(Sound::Back)
+        } else if before.0 != after.0 {
+            Some(Sound::Tick)
+        } else if before.2.is_some() && after.2.is_none() {
+            Some(if act & BACK != 0 { Sound::Back } else { Sound::Select })
+        } else if before.2 != after.2 {
+            Some(if before.2.is_none() { Sound::Select } else { Sound::Tick })
+        } else if before.1 != after.1 {
+            Some(Sound::Move)
+        } else if (!before.3 && after.3) || (!before.4 && after.4) || act & CONFIRM != 0 {
+            Some(Sound::Select)
+        } else {
+            None
+        };
+        if let Some(sound) = sound {
+            sound::play(sound);
+        }
         if s.menu.open {
             show(s);
         }
@@ -283,7 +335,8 @@ fn close(s: &mut State) {
     s.menu.repeat = None;
     s.menu.note = None;
     s.menu.swallow = true;
-    overlay::hide();
+    s.menu.quit_armed = false;
+    overlay::screen::hide_menu();
 }
 
 fn control_choice_count(row: ControlRow) -> usize {
@@ -489,21 +542,16 @@ fn act_on_controls(s: &mut State, act: u32) {
         return;
     }
 
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
-    }
+    scroll(s);
 }
 
 fn act_on(s: &mut State, act: u32) {
     let page = s.menu.page;
-    if page == CONTROLS_PAGE {
-        act_on_controls(s, act);
-        return;
+    match page {
+        GAME_PAGE => return act_on_game(s, act),
+        CONTROLS_PAGE => return act_on_controls(s, act),
+        BENCH_PAGE => return act_on_bench(s, act),
+        _ => {}
     }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
@@ -531,6 +579,8 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
+    } else if act & CONFIRM != 0 && s.opts[o].def.at_launch() {
+        s.menu.note = Some("Locked while the game runs: change it in the GEN-LARP launcher before you start the game.".to_owned());
     } else if act & CONFIRM != 0 {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -544,14 +594,7 @@ fn act_on(s: &mut State, act: u32) {
         close(s);
         return;
     }
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
-    }
+    scroll(s);
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -590,59 +633,6 @@ fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
-}
-
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in text.split_whitespace() {
-        let line = lines.last_mut().expect("one line at least");
-        if !line.is_empty() && line.len() + 1 + word.len() > width {
-            lines.push(word.to_owned());
-        } else {
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-    }
-    lines
-}
-
-fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
-    Span { column, text: text.into(), tone }
-}
-
-fn row(band: Band, spans: Vec<Span>) -> Row {
-    Row { band, spans }
-}
-
-fn rule() -> Row {
-    row(Band::Rule, Vec::new())
-}
-
-fn when_text(when: When) -> (&'static str, Tone) {
-    match when {
-        When::Now => ("now", Tone::Now),
-        When::Reset => ("now, resets", Tone::Now),
-        When::Start(_) => ("next start", Tone::Later),
-    }
-}
-
-fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "Settings", Tone::Heading)];
-    let mut column = 42;
-    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
-        } else {
-            format!(" {name} ")
-        };
-        let width = text.len() as u16 + 1;
-        title.push(span(column, text, tone));
-        column += width;
-    }
-    row(Band::Title, title)
 }
 
 fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
@@ -712,248 +702,398 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
         }
         ControlRow::ResetDefaults => (
             "Reset controls to defaults",
-            "press Enter".to_owned(),
+            "press A".to_owned(),
             "now",
             "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
         ),
     }
 }
 
+/// The tabs, in order: the game, the launcher's five groups, the controls
+/// and the benchmark.
+fn tabs() -> Vec<String> {
+    let mut t = vec!["Game".to_owned()];
+    t.extend(groups::GROUPS.iter().map(|g| g.1.to_owned()));
+    t.push("Controls".to_owned());
+    t.push("Benchmark".to_owned());
+    t
+}
+
+fn hints(s: &State) -> Vec<(String, String)> {
+    let h = |b: &str, w: &str| (b.to_owned(), w.to_owned());
+    if s.menu.rebind.is_some() {
+        vec![h("Esc", "Cancel"), h("Del", "Clear")]
+    } else if s.menu.edit.is_some() {
+        vec![h("‹ ›", "Choose"), h("A", "Set"), h("B", "Cancel")]
+    } else {
+        vec![h("A", "Select"), h("B", "Close"), h("LB", "RB  Tabs")]
+    }
+}
+
+fn screen(s: &State, heading: String, sub: String, items: Vec<Item>, cursor: usize, details: Details) -> Screen {
+    Screen {
+        tabs: tabs(),
+        tab: s.menu.page,
+        heading,
+        sub,
+        items,
+        cursor,
+        top: s.menu.top[s.menu.page],
+        details,
+        hints: hints(s),
+    }
+}
+
+fn file_line(s: &State) -> String {
+    format!("Saved in {}", s.path.display())
+}
+
+/// The rows of the Game tab.
+#[derive(Clone, Debug)]
+enum GameRow {
+    Resume,
+    /// What this run uses: a name, its value, and whether it is fixed
+    /// until the next start (the resolution).
+    Info(String, String, bool),
+    Quit,
+}
+
+fn game_rows(s: &State) -> Vec<GameRow> {
+    let mut rows = vec![GameRow::Resume];
+    let running = |key: &str| s.opts.iter().find(|o| o.def.key == key).map(|o| (o.def.label, o.text(o.running), o.def.at_launch()));
+    for key in ["resolution", "display_mode", "upscaler", "upscaler_mode", "frame_generation", "frame_generator", "frame_rate", "hdr", "ray_reconstruction"] {
+        if let Some((label, value, locked)) = running(key) {
+            rows.push(GameRow::Info(label.to_owned(), value, locked));
+        }
+    }
+    if let Ok(run) = std::env::var("GEN_LARP_RUN") {
+        for part in run.split('|') {
+            if let Some((k, v)) = part.split_once('=') {
+                rows.push(GameRow::Info(k.trim().to_owned(), v.trim().to_owned(), false));
+            }
+        }
+    }
+    rows.push(GameRow::Quit);
+    rows
+}
+
+fn show_game(s: &State) {
+    let rows = game_rows(s);
+    let at = s.menu.cursor[GAME_PAGE].min(rows.len() - 1);
+    let items = rows
+        .iter()
+        .map(|r| match r {
+            GameRow::Resume => Item { label: "Resume game".into(), action: true, ..Item::default() },
+            GameRow::Quit => Item {
+                label: if s.menu.quit_armed { "Quit game: press A again".into() } else { "Quit game".into() },
+                action: true,
+                ..Item::default()
+            },
+            GameRow::Info(k, v, locked) => Item { label: k.clone(), value: v.clone(), fixed: *locked, ..Item::default() },
+        })
+        .collect();
+    let details = match &rows[at] {
+        GameRow::Resume => Details {
+            title: "Resume game".into(),
+            about: "Close the menu and go back to the game. F10 opens and closes the menu at any time.".into(),
+            ..Details::default()
+        },
+        GameRow::Quit => Details {
+            title: "Quit game".into(),
+            about: "Close the game and go back to the GEN-LARP launcher. Progress since your last save is lost. Alt+F10 also quits, from anywhere.".into(),
+            effect: Some((
+                if s.menu.quit_armed { "Press A again to quit now".into() } else { "Asks once more before quitting".into() },
+                if s.menu.quit_armed { Ink::Bad } else { Ink::Warn },
+            )),
+            ..Details::default()
+        },
+        GameRow::Info(k, v, locked) => Details {
+            title: k.clone(),
+            about: format!("This run plays with {k} = {v}."),
+            effect: Some(if *locked {
+                ("Locked while the game runs: change it in the GEN-LARP launcher before you start the game".into(), Ink::Warn)
+            } else if s.opts.iter().any(|o| o.def.label == k.as_str()) {
+                ("Change it on its tab of this menu".into(), Ink::Good)
+            } else {
+                ("Set in the GEN-LARP launcher".into(), Ink::Dim)
+            }),
+            ..Details::default()
+        },
+    };
+    let details = Details { note: s.menu.note.clone().map(|n| (n, Ink::Accent)), ..details };
+    overlay::screen::show_menu(screen(s, "Game".into(), "What this run plays with, and leaving it.".into(), items, at, details));
+}
+
+fn act_on_game(s: &mut State, act: u32) {
+    let rows = game_rows(s);
+    let at = s.menu.cursor[GAME_PAGE].min(rows.len() - 1);
+    let armed = std::mem::take(&mut s.menu.quit_armed);
+    s.menu.note = None;
+    if act & UP != 0 {
+        s.menu.cursor[GAME_PAGE] = (at + rows.len() - 1) % rows.len();
+    } else if act & DOWN != 0 {
+        s.menu.cursor[GAME_PAGE] = (at + 1) % rows.len();
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.page = PAGE_COUNT - 1;
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        s.menu.page = 1;
+    } else if act & BACK != 0 {
+        close(s);
+        return;
+    } else if act & CONFIRM != 0 {
+        match &rows[at] {
+            GameRow::Resume => {
+                close(s);
+                return;
+            }
+            GameRow::Quit if armed => {
+                println!("settings       menu: quit the game");
+                sound::play(sound::Sound::Back);
+                std::thread::sleep(Duration::from_millis(250));
+                std::process::exit(0);
+            }
+            GameRow::Quit => s.menu.quit_armed = true,
+            GameRow::Info(_, _, true) => {
+                s.menu.note = Some("The resolution is chosen in the GEN-LARP launcher before the game starts.".into());
+            }
+            GameRow::Info(..) => {}
+        }
+    }
+    scroll(s);
+}
+
+const BENCH_ROWS: usize = 2;
+
+fn show_bench(s: &State) {
+    let at = s.menu.cursor[BENCH_PAGE].min(BENCH_ROWS - 1);
+    let running = bench::running();
+    let length = BENCH_LENGTHS[s.menu.bench_len.min(BENCH_LENGTHS.len() - 1)];
+    let choosing = s.menu.edit.filter(|_| at == 1);
+    let items = vec![
+        Item { label: if running { "Stop benchmark".into() } else { "Start benchmark".into() }, action: true, ..Item::default() },
+        Item {
+            label: "Length".into(),
+            value: format!("{} s", choosing.map_or(length, |e| BENCH_LENGTHS[e])),
+            choosing: choosing.map(|e| (e, BENCH_LENGTHS.len())),
+            ..Item::default()
+        },
+    ];
+    let mut details = Details {
+        title: "Benchmark".into(),
+        about: format!(
+            "Closes the menu, counts down from three, then records every frame for {length} seconds while you play or stand still. Drive the same street each time to compare settings. The result shows on screen, here, and on the launcher's home screen."
+        ),
+        file: "Results: %LOCALAPPDATA%\\GEN-LARP\\benchmarks".into(),
+        note: s.menu.note.clone().map(|n| (n, Ink::Accent)),
+        ..Details::default()
+    };
+    if let Some(r) = bench::last() {
+        details.title = "Last result".into();
+        details.figures = vec![
+            (format!("{:.0}", r.avg_fps), "fps".into(), "Average".into()),
+            (format!("{:.0}", r.low1_fps), "fps".into(), "1% low".into()),
+            (format!("{:.0}", r.low01_fps), "fps".into(), "0.1% low".into()),
+            (format!("{:.0}", r.shown_fps), "fps".into(), "Shown (with FG)".into()),
+            (format!("{:.0}", r.worst_ms), "ms".into(), "Longest frame".into()),
+            (format!("{:.0}", r.seconds), "s".into(), r.when.clone()),
+        ];
+        details.about = format!("{} frames recorded. Start another run to compare.", r.frames);
+    }
+    if running {
+        details.effect = Some(("A run is going on now".into(), Ink::Bad));
+    }
+    overlay::screen::show_menu(screen(s, "Benchmark".into(), "Simple and quick: play, and see how it runs.".into(), items, at, details));
+}
+
+fn act_on_bench(s: &mut State, act: u32) {
+    let at = s.menu.cursor[BENCH_PAGE].min(BENCH_ROWS - 1);
+    s.menu.note = None;
+    if let Some(e) = s.menu.edit {
+        let n = BENCH_LENGTHS.len();
+        if act & (UP | LEFT) != 0 {
+            s.menu.edit = Some((e + n - 1) % n);
+        } else if act & (DOWN | RIGHT) != 0 {
+            s.menu.edit = Some((e + 1) % n);
+        } else if act & CONFIRM != 0 {
+            s.menu.edit = None;
+            s.menu.bench_len = e;
+        } else if act & BACK != 0 {
+            s.menu.edit = None;
+        }
+        return;
+    }
+    if act & UP != 0 {
+        s.menu.cursor[BENCH_PAGE] = (at + BENCH_ROWS - 1) % BENCH_ROWS;
+    } else if act & DOWN != 0 {
+        s.menu.cursor[BENCH_PAGE] = (at + 1) % BENCH_ROWS;
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.page = BENCH_PAGE - 1;
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        s.menu.page = GAME_PAGE;
+    } else if act & BACK != 0 {
+        close(s);
+    } else if act & CONFIRM != 0 {
+        if at == 1 {
+            s.menu.edit = Some(s.menu.bench_len);
+        } else if bench::running() {
+            bench::cancel();
+            s.menu.note = Some("Benchmark stopped.".into());
+        } else {
+            let length = BENCH_LENGTHS[s.menu.bench_len.min(BENCH_LENGTHS.len() - 1)];
+            close(s);
+            bench::start(length);
+        }
+    }
+}
+
 fn show_controls(s: &State) {
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
-    let top = s.menu.top[CONTROLS_PAGE];
-    let mut rows = Vec::new();
-    rows.push(title_bar(CONTROLS_PAGE));
-    rows.push(row(
-        Band::Plain,
-        vec![
-            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
-        ],
-    ));
-    rows.push(rule());
-
-    for slot in 0..VISIBLE {
-        let Some(&item) = list.get(top + slot) else {
-            rows.push(row(Band::Plain, Vec::new()));
-            continue;
-        };
-        let selected = top + slot == at;
-        let (label, value, when, _) = control_row_view(item);
-        let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let when_tone = match when {
-            "next start" => Tone::Later,
-            "rebind" => Tone::Dim,
-            _ => Tone::Now,
-        };
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
-        if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
-            spans.push(span(WHEN_AT, "listening", Tone::Later));
-        } else if let Some(e) = s.menu.edit.filter(|_| selected) {
-            spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
-            spans.push(span(WHEN_AT, when, when_tone));
-        } else {
-            spans.push(span(VALUE_AT, value, Tone::Value));
-            spans.push(span(WHEN_AT, when, when_tone));
-        }
-        rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
-    }
-
-    rows.push(rule());
-    let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
-    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
-
+    let items = list
+        .iter()
+        .enumerate()
+        .map(|(i, &item)| {
+            let selected = i == at;
+            let (label, value, _, _) = control_row_view(item);
+            if selected && s.menu.rebind.is_some() {
+                return Item { label: label.to_owned(), value: "Press a key…".into(), choosing: Some((0, 1)), ..Item::default() };
+            }
+            if let Some(e) = s.menu.edit.filter(|_| selected) {
+                return Item {
+                    label: label.to_owned(),
+                    value: control_choice_text(item, e),
+                    choosing: Some((e, control_choice_count(item).max(1))),
+                    ..Item::default()
+                };
+            }
+            let action = matches!(item, ControlRow::ResetDefaults);
+            Item { label: label.to_owned(), value, action, ..Item::default() }
+        })
+        .collect();
+    let (title, _, when, about) = list.get(at).map_or(("", String::new(), "", ""), |&i| control_row_view(i));
     let effect_text = if s.menu.rebind.is_some() {
-        "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
+        "Press any key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
+        format!("Default: {}. Applies at once.", mnk::CONTROLS[i].default_text)
+    } else if when == "next start" {
+        "Takes effect at the next start".to_owned()
     } else {
-        "Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens.".to_owned()
+        "Applies at once. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [ ] sensitivity.".to_owned()
     };
-    let mut effect = wrap(&effect_text, (COLUMNS - 2) as usize);
-    effect.resize(EFFECT_ROWS, String::new());
-    for line in effect.into_iter().take(EFFECT_ROWS) {
-        rows.push(row(
-            Band::Plain,
-            vec![span(1, line, if s.menu.rebind.is_some() { Tone::Later } else { Tone::Now })],
-        ));
-    }
-
-    let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
-        Some(p) => format!("File: {}", p.display()),
+    let effect_ink = if s.menu.rebind.is_some() || when == "next start" { Ink::Warn } else { Ink::Good };
+    let file = match mnk::bindings_path() {
+        Some(p) => format!("Saved in {}", p.display()),
         None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
-    });
-    let max_status = (COLUMNS - 2) as usize;
-    let status = if status.chars().count() > max_status {
-        let tail: String = status
-            .chars()
-            .rev()
-            .take(max_status - 3)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("...{tail}")
-    } else {
-        status
     };
-    rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
-    rows.push(rule());
-    let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
-    } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
-    } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+    let details = Details {
+        title: title.to_owned(),
+        about: about.to_owned(),
+        effect: Some((effect_text, effect_ink)),
+        state: String::new(),
+        note: s.menu.note.clone().map(|n| (n, Ink::Accent)),
+        file,
+        figures: Vec::new(),
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel { columns: COLUMNS, rows });
+    overlay::screen::show_menu(screen(
+        s,
+        "Controls".into(),
+        "Live mouse & keyboard (set the game's Controls preset to Classic).".into(),
+        items,
+        at,
+        details,
+    ));
 }
 
-/// The panel for the menu as it stands, shown from the next present.
+/// The menu as it stands, shown from the next present.
 fn show(s: &State) {
     let page = s.menu.page;
-    if page == CONTROLS_PAGE {
-        show_controls(s);
-        return;
+    match page {
+        GAME_PAGE => return show_game(s),
+        CONTROLS_PAGE => return show_controls(s),
+        BENCH_PAGE => return show_bench(s),
+        _ => {}
     }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let top = s.menu.top[page];
-    let mut rows = Vec::new();
-    rows.push(title_bar(page));
-    let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
-    };
-    rows.push(row(
-        Band::Plain,
-        vec![
-            span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
-        ],
-    ));
-    rows.push(rule());
-    for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
-            rows.push(row(Band::Plain, Vec::new()));
-            continue;
-        };
-        let opt = &s.opts[o];
-        let selected = top + slot == at;
-        let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
-        match (&opt.env, s.menu.edit.filter(|_| selected)) {
-            (Some((text, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
-                spans.push(span(WHEN_AT, "environment", Tone::Fixed));
+    let name = |o: &Opt| groups::of(o.def.key).1.map_or(o.def.label, |n| n.0);
+    let items = list
+        .iter()
+        .enumerate()
+        .map(|(i, &o)| {
+            let opt = &s.opts[o];
+            let selected = i == at;
+            let label = name(opt).to_owned();
+            if opt.def.at_launch() {
+                return Item { label, value: opt.text(opt.running), fixed: true, ..Item::default() };
             }
-            (None, Some(e)) => {
-                spans.push(span(
-                    VALUE_AT,
-                    format!("< {} >", opt.text(pick(e))),
-                    Tone::Value,
-                ));
-                let (w, t) = when_text(opt.when(s.live));
-                spans.push(span(WHEN_AT, w, t));
+            match (&opt.env, s.menu.edit.filter(|_| selected)) {
+                (Some((text, _)), _) => Item { label, value: text.clone(), fixed: true, ..Item::default() },
+                (None, Some(e)) => Item {
+                    label,
+                    value: opt.text(pick(e)),
+                    choosing: Some((e, opt.def.choices.len() + 1)),
+                    ..Item::default()
+                },
+                (None, None) => Item { label, value: opt.text(opt.wanted), changed: opt.wanted.is_some(), ..Item::default() },
             }
-            (None, None) => {
-                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
-                let (w, t) = when_text(opt.when(s.live));
-                spans.push(span(WHEN_AT, w, t));
-            }
-        }
-        rows.push(row(
-            if selected {
-                Band::Selected
+        })
+        .collect();
+    let mut details = Details { file: file_line(s), ..Details::default() };
+    if let Some(o) = list.get(at).map(|&o| &s.opts[o]) {
+        details.title = name(o).to_owned();
+        details.about = groups::of(o.def.key).1.map_or(o.def.about, |n| n.1).to_owned();
+        if o.def.at_launch() {
+            details.effect = Some((
+                "Locked while the game runs: change it in the GEN-LARP launcher before you start the game".into(),
+                Ink::Warn,
+            ));
+        } else if let (Some((text, _)), Some(var)) = (&o.env, o.def.env) {
+            details.effect = Some((format!("Fixed by {var}={text} in the environment"), Ink::Warn));
+        } else {
+            let when = o.when(s.live);
+            let now = matches!(when, When::Now | When::Reset);
+            details.effect = Some((file::when(when), if now { Ink::Good } else { Ink::Warn }));
+            details.state = if o.wanted != o.running && !now {
+                format!("This run: {}.", o.text(o.running))
             } else {
-                Band::Plain
-            },
-            spans,
-        ));
+                super::ours_status(o.def.target)
+            };
+        }
+        if s.manager.is_none() && o.def.target.in_block() {
+            details.note = Some(("No hooks for this build: the title's settings are not changed.".into(), Ink::Bad));
+        }
     }
-    rows.push(rule());
-    let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
+    if let Some(n) = &s.menu.note {
+        details.note = Some((n.clone(), Ink::Accent));
     }
-    let (effect, effect_tone, state_line) = match selected {
-        Some(o) => match (&o.env, o.def.env) {
-            (Some((text, _)), Some(var)) => (
-                format!("Fixed by {var}={text} in the environment; the file's value is not used."),
-                Tone::Fixed,
-                String::new(),
-            ),
-            _ => {
-                let when = o.when(s.live);
-                let tone = if matches!(when, When::Now | When::Reset) {
-                    Tone::Now
-                } else {
-                    Tone::Later
-                };
-                let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    format!("This run: {}.", o.text(o.running))
-                } else {
-                    super::ours_status(o.def.target)
-                };
-                (file::when(when), tone, running)
-            }
-        },
-        None => (String::new(), Tone::Dim, String::new()),
-    };
-    let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
-    effect.resize(EFFECT_ROWS, String::new());
-    for line in effect.into_iter().take(EFFECT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
+    let (full, _) = groups::GROUPS[page - FIRST_GROUP];
+    let sub = format!("{}  ·  the same settings as the GEN-LARP launcher", list.len());
+    overlay::screen::show_menu(screen(s, full.to_owned(), sub, items, at, details));
+}
+
+/// Keeps the cursor of the page shown among the rows shown.
+fn scroll(s: &mut State) {
+    let page = s.menu.page;
+    let at = s.menu.cursor[page];
+    let top = &mut s.menu.top[page];
+    if at < *top {
+        *top = at;
+    } else if at >= *top + VISIBLE {
+        *top = at + 1 - VISIBLE;
     }
-    let line = s.menu.note.clone().unwrap_or(state_line);
-    rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
-    if s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
-        let last = rows.len() - 1;
-        rows[last] = row(
-            Band::Plain,
-            vec![span(
-                1,
-                "No hooks for this build: the title's settings are not changed.",
-                Tone::Fixed,
-            )],
-        );
-    }
-    rows.push(rule());
-    let hints = if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
-    } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
-    };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
-        columns: COLUMNS,
-        rows,
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The screen effects' help texts carry their warnings: each is shown whole in the
-    /// panel's rows for it, and each label fits before the value's column.
+    /// Every option of the launcher's catalog is one of the game's, but
+    /// the launcher's own (the panels' look, read from the environment).
     #[test]
-    fn the_screen_effects_help_fits_the_panel() {
-        for key in ["depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze"] {
-            let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).expect(key);
-            let about = wrap(def.about, (COLUMNS - 2) as usize);
-            assert!(about.len() <= ABOUT_ROWS, "{key}: {about:?}");
-            assert!(def.about.starts_with("Experimental"), "{key}");
-            assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
+    fn the_launchers_groups_name_the_games_options() {
+        for (key, group, _, _) in groups::OPTIONS.iter().filter(|o| !matches!(o.0, "menu_theme" | "perf_corner")) {
+            assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == *key), "{key}");
+            assert!(usize::from(*group) < groups::GROUPS.len(), "{key}");
         }
     }
 }

@@ -74,6 +74,12 @@ pub fn text(p: &Painter, pos: Pos2, anchor: Align2, s: &str, size: f32, w: Weigh
     spaced(p, pos, anchor, s, size, w, color, 0.0)
 }
 
+/// Text set by the middle of its letters rather than of its line: the
+/// line holds room below the letters, which puts them low in a button.
+pub fn text_mid(p: &Painter, pos: Pos2, anchor: Align2, s: &str, size: f32, w: Weight, color: Color32) -> Rect {
+    text(p, pos - vec2(0.0, size * 0.08), anchor, s, size, w, color)
+}
+
 /// Text with letters spread `spacing` apart.
 pub fn spaced(p: &Painter, pos: Pos2, anchor: Align2, s: &str, size: f32, w: Weight, color: Color32, spacing: f32) -> Rect {
     let galley = p.layout_job(job(s, size, w, color, spacing));
@@ -322,11 +328,13 @@ pub fn icon(p: &Painter, r: Rect, icon: Icon, color: Color32) {
     }
 }
 
-/// A controller button glyph: a ring with its letter.
+/// A controller button glyph: a filled disc (or pill, for two letters)
+/// with its letter cut out in the dark. Returns its width.
 pub fn button_glyph(p: &Painter, center: Pos2, label: &str, color: Color32) -> f32 {
-    let w = if label.len() > 1 { 34.0 } else { 26.0 };
-    let rect = Rect::from_center_size(center, vec2(w, 26.0));
-    p.rect_stroke(rect, radius(13.0), Stroke::new(1.6, color), StrokeKind::Inside);
-    text(p, center, Align2::CENTER_CENTER, label, if label.len() > 1 { 11.0 } else { 13.0 }, Weight::Semi, color);
+    let wide = label.chars().count() > 1;
+    let (w, h) = if wide { (36.0, 24.0) } else { (24.0, 24.0) };
+    let rect = Rect::from_center_size(center, vec2(w, h));
+    p.rect_filled(rect, radius(h / 2.0), color);
+    text_mid(p, center, Align2::CENTER_CENTER, label, if wide { 11.0 } else { 13.0 }, Weight::Semi, NIGHT);
     w
 }

@@ -57,6 +57,11 @@ pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Swap chain presents so far.
+pub(crate) fn presents() -> u64 {
+    PRESENTS.load(Ordering::Relaxed)
+}
+
 /// Frames shown by a present beyond the one it was given: those Streamline's
 /// frame generation adds to it.
 pub(crate) fn presented_more(n: u64) {
@@ -428,6 +433,7 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
+        crate::overlay::bench::frame();
         if toggles() % 2 == 0 {
             return;
         }

@@ -14070,10 +14070,11 @@ impl Host {
             // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
             // transition directly `state -> PRESENT` below.
             let overlay = if crate::overlay::shown() {
-                if state != D3D12_RESOURCE_STATE_COPY_DEST {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                }
-                crate::overlay::record(self, list, &back, format, width, height)
+                crate::overlay::record_all(self, list, &back, format, width, height, &mut |next| {
+                    if state != next {
+                        to(&mut state, next);
+                    }
+                })
             } else {
                 None
             };
