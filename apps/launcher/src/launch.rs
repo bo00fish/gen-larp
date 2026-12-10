@@ -98,6 +98,7 @@ fn run(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<End
         return Ok(Ended { message: "Shader cache rebuilt.".into(), close: false });
     }
     apply_language(paths, eng, stop, out)?;
+    nvidia_profile(paths, out);
     if opt(eng, "shaderWarmup", "auto") != "skip" {
         out.progress("Checking the shader cache", Some(0.10), "");
         warm(paths, eng, opt(eng, "shaderWarmup", "auto") == "force", stop, out)?;
@@ -107,6 +108,63 @@ fn run(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<End
     }
     out.progress("Starting GTA VI", Some(0.96), "Starting the GEN-LARP engine");
     play(paths, req, stop, out)
+}
+
+/// The NVIDIA driver's shader heap setting for the engine (`larp-gpu`
+/// `nvprofile.rs`): without it the game is reported to crash on NVIDIA's
+/// driver. `gen-larp-engine nvprofile` sets it (exit 0), or says it needs
+/// administrator rights (exit 2): then it runs once more elevated, one UAC
+/// prompt. Done once; a marker in the data folder keeps later starts quiet.
+fn nvidia_profile(paths: &Paths, out: &Out) {
+    let marker = paths.home.join("nvprofile-set.txt");
+    if marker.is_file() {
+        return;
+    }
+    out.progress("Setting up the NVIDIA driver profile", Some(0.06), "Once: the shader heap setting");
+    let code = Command::new(&paths.engine)
+        .arg("nvprofile")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .ok()
+        .and_then(|s| s.code());
+    let set = match code {
+        Some(0) => true,
+        Some(2) => elevated(&paths.engine, "nvprofile") == Some(0),
+        _ => false,
+    };
+    if set {
+        let _ = std::fs::write(&marker, "the NVIDIA shader heap setting is set\n");
+    }
+}
+
+/// Runs `exe arg` as administrator (UAC), hidden, and waits: its exit code.
+fn elevated(exe: &Path, arg: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let params = wide(arg);
+    // SAFETY: a zeroed SHELLEXECUTEINFOW is valid; its strings outlive the call.
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = 0;
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return None;
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1u32;
+        let ok = GetExitCodeProcess(info.hProcess, &mut code) != 0;
+        CloseHandle(info.hProcess);
+        ok.then_some(code)
+    }
 }
 
 // === The engine's environment ===

@@ -100,7 +100,7 @@ pub struct Toast {
 }
 
 /// Rows of the list shown at once.
-pub const ROWS: usize = 11;
+pub const ROWS: usize = 7;
 
 #[derive(Default)]
 struct Want {
@@ -585,16 +585,17 @@ fn veil(width: u32, height: u32) -> Vec<u8> {
     };
     for y in 0..height as usize {
         let fy = y as f32 / h;
-        let vertical = if fy < 0.18 { 0.35 * (1.0 - fy / 0.18) } else if fy > 0.82 { 0.45 * (fy - 0.82) / 0.18 } else { 0.0 };
+        // Clear at the top (the game shows), dark under the sheet.
+        let sheet = ((fy - 0.20) / 0.16).clamp(0.0, 1.0);
+        let sheet = sheet * sheet * (3.0 - 2.0 * sheet);
         for x in 0..width as usize {
             let fx = x as f32 / w;
-            let across = if fx < 0.55 { 0.86 - 0.12 * fx / 0.55 } else { 0.74 - 0.16 * (fx - 0.55) / 0.45 };
+            let across = sheet * if fx < 0.55 { 0.88 - 0.10 * fx / 0.55 } else { 0.78 - 0.12 * (fx - 0.55) / 0.45 };
             let mut px = [0.0f32; 4];
             over(night, across, &mut px);
-            over(night, vertical, &mut px);
             // Glows: by distance from their corners.
-            let pink = (1.0 - ((fx / 0.45).powi(2) + ((1.0 - fy) / 0.45).powi(2)).sqrt()).max(0.0) * 0.10;
-            let cyan = (1.0 - (((1.0 - fx) / 0.40).powi(2) + (fy / 0.40).powi(2)).sqrt()).max(0.0) * 0.08;
+            let pink = (1.0 - ((fx / 0.45).powi(2) + ((1.0 - fy) / 0.45).powi(2)).sqrt()).max(0.0) * 0.10 * sheet;
+            let cyan = (1.0 - (((1.0 - fx) / 0.40).powi(2) + ((1.0 - fy) / 0.40).powi(2)).sqrt()).max(0.0) * 0.08 * sheet;
             over([1.0, 0.31, 0.64], pink, &mut px);
             over([0.31, 0.85, 1.0], cyan, &mut px);
             let i = (y * width as usize + x) * 4;
@@ -738,26 +739,29 @@ fn paint_menu(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, s: &Screen, row: f32) 
         pm.data_mut().copy_from_slice(v);
     }
     let (w, h) = (pm.width() as f32, pm.height() as f32);
-    let _ = h;
+    // A sheet at the bottom: the top of the screen keeps the game. The
+    // layout's figures are from a 1080-high screen; `oy` moves them down so
+    // the list ends just above the hints.
+    let oy = ((h / k - 96.0 - (308.0 + ROWS as f32 * 56.0)).max(0.0)) * k;
     let left = 88.0 * k;
     let right = w - 88.0 * k;
 
     // The brand, with its pink-to-cyan line.
-    let bw = fonts.draw(pm, left, 64.0 * k, "GEN-LARP", 22.0 * k, Weight::Semi, ink(Ink::Text, 1.0));
-    if let Some(r) = Rect::from_xywh(left, 74.0 * k, bw, 3.0 * k) {
+    let bw = fonts.draw(pm, left, (oy + 64.0 * k), "GEN-LARP", 22.0 * k, Weight::Semi, ink(Ink::Text, 1.0));
+    if let Some(r) = Rect::from_xywh(left, (oy + 74.0 * k), bw, 3.0 * k) {
         gradient_rect(pm, r, Point::from_xy(left, 0.0), Point::from_xy(left + bw, 0.0), vec![
             stop(0.0, ink(Ink::Pink, 1.0)),
             stop(1.0, ink(Ink::Accent, 1.0)),
         ]);
     }
-    fonts.draw(pm, left + bw + 14.0 * k, 64.0 * k, "Settings", 22.0 * k, Weight::Light, ink(Ink::Sub, 1.0));
+    fonts.draw(pm, left + bw + 14.0 * k, (oy + 64.0 * k), "Settings", 22.0 * k, Weight::Light, ink(Ink::Sub, 1.0));
     // The clock.
     let clock = local_clock();
     let cw = fonts.width(&clock, 24.0 * k, Weight::Light);
-    fonts.draw(pm, right - cw, 64.0 * k, &clock, 24.0 * k, Weight::Light, ink(Ink::Text, 1.0));
+    fonts.draw(pm, right - cw, (oy + 64.0 * k), &clock, 24.0 * k, Weight::Light, ink(Ink::Text, 1.0));
 
     // The tabs: the chosen one a white pill.
-    let ty = 128.0 * k;
+    let ty = (oy + 128.0 * k);
     let mut x = left;
     let lb = button(pm, fonts, x, ty, "LB", k, 0.55);
     x += lb + 16.0 * k;
@@ -777,14 +781,14 @@ fn paint_menu(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, s: &Screen, row: f32) 
     button(pm, fonts, x + 10.0 * k, ty, "RB", k, 0.55);
 
     // The heading.
-    fonts.draw(pm, left, 236.0 * k, &s.heading, 46.0 * k, Weight::Light, ink(Ink::Text, 1.0));
-    fonts.draw(pm, left, 272.0 * k, &s.sub, 18.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
+    fonts.draw(pm, left, (oy + 236.0 * k), &s.heading, 46.0 * k, Weight::Light, ink(Ink::Text, 1.0));
+    fonts.draw(pm, left, (oy + 272.0 * k), &s.sub, 18.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
 
     // The list.
     let list_x = left;
     let list_w = (w * 0.56 - left).max(400.0 * k);
     let row_h = 56.0 * k;
-    let list_y = 308.0 * k;
+    let list_y = (oy + 308.0 * k);
     // The highlight, sliding to its row.
     if s.items.get(s.cursor).is_some() {
         let row = if row.is_nan() { s.cursor.saturating_sub(s.top) as f32 } else { row };
@@ -859,7 +863,7 @@ fn paint_menu(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, s: &Screen, row: f32) 
     }
     let count = format!("{} / {}", (s.cursor + 1).min(s.items.len()), s.items.len());
     let cw = fonts.width(&count, 15.0 * k, Weight::Regular);
-    fonts.draw(pm, list_x + list_w - cw, 272.0 * k, &count, 15.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
+    fonts.draw(pm, list_x + list_w - cw, (oy + 272.0 * k), &count, 15.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
 
     // The card.
     let cx = list_x + list_w + 48.0 * k;
