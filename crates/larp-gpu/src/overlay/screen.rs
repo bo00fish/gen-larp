@@ -304,7 +304,7 @@ fn paint_loop() {
                 paint_panel(&mut pixmap, fonts, k, p, false);
             }
             if let Some(p) = &top {
-                paint_panel(&mut pixmap, fonts, k, p, true);
+                paint_progress(&mut pixmap, fonts, k, p);
             }
         }
         *READY.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -747,21 +747,21 @@ fn paint_menu(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, s: &Screen, row: f32) 
     let right = w - 88.0 * k;
 
     // The brand, with its pink-to-cyan line.
-    let bw = fonts.draw(pm, left, (oy + 64.0 * k), "GEN-LARP", 22.0 * k, Weight::Semi, ink(Ink::Text, 1.0));
-    if let Some(r) = Rect::from_xywh(left, (oy + 74.0 * k), bw, 3.0 * k) {
+    let bw = fonts.draw(pm, left, oy + 64.0 * k, "GEN-LARP", 22.0 * k, Weight::Semi, ink(Ink::Text, 1.0));
+    if let Some(r) = Rect::from_xywh(left, oy + 74.0 * k, bw, 3.0 * k) {
         gradient_rect(pm, r, Point::from_xy(left, 0.0), Point::from_xy(left + bw, 0.0), vec![
             stop(0.0, ink(Ink::Pink, 1.0)),
             stop(1.0, ink(Ink::Accent, 1.0)),
         ]);
     }
-    fonts.draw(pm, left + bw + 14.0 * k, (oy + 64.0 * k), "Settings", 22.0 * k, Weight::Light, ink(Ink::Sub, 1.0));
+    fonts.draw(pm, left + bw + 14.0 * k, oy + 64.0 * k, "Settings", 22.0 * k, Weight::Light, ink(Ink::Sub, 1.0));
     // The clock.
     let clock = local_clock();
     let cw = fonts.width(&clock, 24.0 * k, Weight::Light);
-    fonts.draw(pm, right - cw, (oy + 64.0 * k), &clock, 24.0 * k, Weight::Light, ink(Ink::Text, 1.0));
+    fonts.draw(pm, right - cw, oy + 64.0 * k, &clock, 24.0 * k, Weight::Light, ink(Ink::Text, 1.0));
 
     // The tabs: the chosen one a white pill.
-    let ty = (oy + 128.0 * k);
+    let ty = oy + 128.0 * k;
     let mut x = left;
     let lb = button(pm, fonts, x, ty, "LB", k, 0.55);
     x += lb + 16.0 * k;
@@ -781,14 +781,14 @@ fn paint_menu(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, s: &Screen, row: f32) 
     button(pm, fonts, x + 10.0 * k, ty, "RB", k, 0.55);
 
     // The heading.
-    fonts.draw(pm, left, (oy + 236.0 * k), &s.heading, 46.0 * k, Weight::Light, ink(Ink::Text, 1.0));
-    fonts.draw(pm, left, (oy + 272.0 * k), &s.sub, 18.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
+    fonts.draw(pm, left, oy + 236.0 * k, &s.heading, 46.0 * k, Weight::Light, ink(Ink::Text, 1.0));
+    fonts.draw(pm, left, oy + 272.0 * k, &s.sub, 18.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
 
     // The list.
     let list_x = left;
     let list_w = (w * 0.56 - left).max(400.0 * k);
     let row_h = 56.0 * k;
-    let list_y = (oy + 308.0 * k);
+    let list_y = oy + 308.0 * k;
     // The highlight, sliding to its row.
     if s.items.get(s.cursor).is_some() {
         let row = if row.is_nan() { s.cursor.saturating_sub(s.top) as f32 } else { row };
@@ -863,7 +863,7 @@ fn paint_menu(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, s: &Screen, row: f32) 
     }
     let count = format!("{} / {}", (s.cursor + 1).min(s.items.len()), s.items.len());
     let cw = fonts.width(&count, 15.0 * k, Weight::Regular);
-    fonts.draw(pm, list_x + list_w - cw, (oy + 272.0 * k), &count, 15.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
+    fonts.draw(pm, list_x + list_w - cw, oy + 272.0 * k, &count, 15.0 * k, Weight::Regular, ink(Ink::Dim, 1.0));
 
     // The card.
     let cx = list_x + list_w + 48.0 * k;
@@ -986,7 +986,7 @@ fn paint_toast(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, t: &Toast, under_menu
         + 64.0 * k;
     let th = 92.0 * k + if t.figures.is_empty() { 0.0 } else { 86.0 * k } + if t.progress.is_some() { 16.0 * k } else { 0.0 };
     let x = (w - tw) / 2.0;
-    let y = if under_menu { 160.0 * k } else { 36.0 * k };
+    let y = if under_menu { 36.0 * k } else { pm.height() as f32 - th - 56.0 * k };
     // A soft shadow, then the glass.
     for i in 1..=8 {
         let g = i as f32 * 3.0 * k;
@@ -1104,6 +1104,58 @@ fn band_height(band: &super::Band, k: f32) -> f32 {
 
 /// Draws one of the layer's panels as a glass card: at the top left
 /// (`top` false) or the middle of the top.
+/// The shader progress (the top panel: its first row's title and count,
+/// its meter's fill) as a card in the launcher's look, at the top middle.
+fn paint_progress(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Panel) {
+    use super::Band;
+    let title = panel.rows.first().and_then(|r| r.spans.first()).map_or("Preparing shaders", |s| s.text.as_str());
+    let count = panel.rows.first().and_then(|r| r.spans.get(1)).map_or("", |s| s.text.as_str());
+    let fill = panel
+        .rows
+        .iter()
+        .find_map(|r| match &r.band {
+            Band::Meter { parts, .. } => parts.first().map(|p| f32::from(p.0) / f32::from(u16::MAX)),
+            _ => None,
+        })
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let w = pm.width() as f32;
+    let (cw, ch) = (560.0 * k, 132.0 * k);
+    let x = (w - cw) / 2.0;
+    let y = 32.0 * k;
+    for i in 1..=8 {
+        let g = i as f32 * 3.0 * k;
+        fill_round(pm, x - g, y - g + 6.0 * k, cw + 2.0 * g, ch + 2.0 * g, 24.0 * k + g, [0.0, 0.0, 0.0, 0.035]);
+    }
+    fill_round(pm, x, y, cw, ch, 24.0 * k, [0.05, 0.04, 0.12, 0.84]);
+    stroke_round(pm, x, y, cw, ch, 24.0 * k, 1.2 * k, [1.0, 1.0, 1.0, 0.18]);
+    let pad = 32.0 * k;
+    if let Some(r) = Rect::from_xywh(x + pad, y + 14.0 * k, 48.0 * k, 3.0 * k) {
+        gradient_rect(pm, r, Point::from_xy(x + pad, 0.0), Point::from_xy(x + pad + 48.0 * k, 0.0), vec![
+            stop(0.0, ink(Ink::Pink, 1.0)),
+            stop(1.0, ink(Ink::Accent, 1.0)),
+        ]);
+    }
+    fonts.draw(pm, x + pad, y + 50.0 * k, title, 20.0 * k, Weight::Semi, ink(Ink::Text, 1.0));
+    let line = if count.is_empty() { "Built once, then kept for every start".to_owned() } else { format!("{count}  ·  built once, then kept") };
+    fonts.draw(pm, x + pad, y + 78.0 * k, &line, 15.0 * k, Weight::Regular, ink(Ink::Sub, 1.0));
+    let pct = format!("{:.0}%", fill * 100.0);
+    let pw = fonts.width(&pct, 40.0 * k, Weight::Light);
+    fonts.draw(pm, x + cw - pad - pw, y + 66.0 * k, &pct, 40.0 * k, Weight::Light, ink(Ink::Accent, 1.0));
+    let bw = cw - 2.0 * pad;
+    let by = y + ch - 30.0 * k;
+    fill_round(pm, x + pad, by, bw, 6.0 * k, 3.0 * k, [1.0, 1.0, 1.0, 0.12]);
+    let done = bw * fill;
+    if done > 1.0
+        && let Some(r) = Rect::from_xywh(x + pad, by, done, 6.0 * k)
+    {
+        gradient_rect(pm, r, Point::from_xy(x + pad, 0.0), Point::from_xy(x + pad + bw, 0.0), vec![
+            stop(0.0, ink(Ink::Pink, 1.0)),
+            stop(1.0, ink(Ink::Accent, 1.0)),
+        ]);
+    }
+}
+
 fn paint_panel(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Panel, top: bool) {
     use super::Band;
     let size = 15.0 * k;
@@ -1424,12 +1476,13 @@ mod tests {
         rows.push(line("pipelines", "4753", Tone::Value));
         let perf = Panel { columns: 30, rows };
         let progress = Panel { columns: 40, rows: vec![
-            Row { band: Band::Plain, spans: vec![sp(0, "Compiling pipelines", Tone::Text), sp(25, "65770 / 100191", Tone::Value)] },
+            Row { band: Band::Plain, spans: vec![sp(0, "Preparing shaders", Tone::Text), sp(25, "65770 / 100191", Tone::Value)] },
             Row { band: Band::Meter { parts: vec![(42000, [0xff, 0x4f, 0xa3])], mark: None, thick: 4 }, spans: vec![] },
         ] };
         let mut hud = Pixmap::new(2560, 1440).unwrap();
         paint_panel(&mut hud, &mut fonts, 1440.0 / 1080.0, &perf, false);
-        paint_panel(&mut hud, &mut fonts, 1440.0 / 1080.0, &progress, true);
+        paint_progress(&mut hud, &mut fonts, 1440.0 / 1080.0, &progress);
+        paint_toast(&mut hud, &mut fonts, 1440.0 / 1080.0, &Toast { title: "GEN-LARP".into(), line: "F10 menu  ·  Alt+F10 quit".into(), dot: Some(Ink::Pink), ..Toast::default() }, false);
         let mut p4 = std::path::PathBuf::from(&path);
         p4.set_extension("hud.png");
         hud.save_png(p4).unwrap();

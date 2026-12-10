@@ -74,6 +74,7 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("afterGameExit", "close"),
         ("forgeFullscreen", "off"),
         ("fgUnlocker", "on"),
+        ("shaderSet", "mixed"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))

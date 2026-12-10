@@ -256,8 +256,8 @@ const RETIRED: &[&str] = &[
 /// ship. They swap the game's G-buffer, terrain, foliage, hair and ped
 /// skinning shaders, its probe and temporal GI, its tiled lighting, clouds
 /// and depth of field for shortened versions: a flatter, darker picture with
-/// missing bounce light than the faithful translation LarpCity uses. Kept
-/// out like the retired ones unless `LARP_VODKA_SHADERS=1` asks for them.
+/// missing bounce light than the faithful translation LarpCity uses. `LARP_VODKA_SHADERS=0` keeps
+/// them out like the retired ones.
 const VODKA_ONLY: &[&str] = &[
     "0908c3a85098c08c.compute", // CS_CloudDensityField
     "1d7b30217b395cd8.vertex",  // tiled lighting (zero-GS)
@@ -282,17 +282,52 @@ const VODKA_ONLY: &[&str] = &[
     "f0c91b4d2578f5bf.compute", // material masks
 ];
 
+/// The part of [`VODKA_ONLY`] that makes the light: tiled lighting, global
+/// illumination and the surfaces' G-buffer. Its stand-ins lose shadows and
+/// bounce light (seen in play), so the merged set takes LarpCity's
+/// translation for these and VODKA's own for the rest (its water looks
+/// better).
+const VODKA_LIGHT: &[&str] = &[
+    "1d7b30217b395cd8.vertex",
+    "23f70fe3863757dc.vertex",
+    "25ebc92075b62822.vertex",
+    "72c739b61097456d.vertex",
+    "2dc364df5d3278b8.compute",
+    "940c2635dc1312f4.compute",
+    "34fb51b8a0312e82.compute",
+    "43e24028d4a1faef.pixel",
+    "43fc2af1f70920f1.pixel",
+];
+
+/// Which of VODKA's stand-ins are used (`LARP_VODKA_SHADERS`): `mixed`
+/// (the default) all but the light's, `1` all, `0` none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShaderSet {
+    Mixed,
+    Vodka,
+    Larp,
+}
+
+fn shader_set() -> ShaderSet {
+    static SET: std::sync::OnceLock<ShaderSet> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| match std::env::var("LARP_VODKA_SHADERS").unwrap_or_default().trim() {
+        "1" | "vodka" | "all" => ShaderSet::Vodka,
+        "0" | "larp" | "none" => ShaderSet::Larp,
+        _ => ShaderSet::Mixed,
+    })
+}
+
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
 fn retired(name: &str) -> bool {
     let is = |list: &[&str]| list.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')));
-    is(RETIRED) || (!vodka_shaders() && is(VODKA_ONLY))
+    is(RETIRED)
+        || match shader_set() {
+            ShaderSet::Vodka => false,
+            ShaderSet::Larp => is(VODKA_ONLY),
+            ShaderSet::Mixed => is(VODKA_LIGHT),
+        }
 }
 
-/// `LARP_VODKA_SHADERS=1`: VODKA's own stand-ins ([`VODKA_ONLY`]) are used.
-fn vodka_shaders() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_VODKA_SHADERS").is_ok_and(|v| v.trim() == "1"))
-}
 
 fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
     let mut files = HashMap::new();
@@ -927,8 +962,9 @@ mod tests {
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
         assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
+        // The merged set: VODKA's light stand-ins out, its others in.
         assert!(retired("43e24028d4a1faef.pixel.dxil"));
-        assert!(retired("2dc364df5d3278b8.compute.views"));
+        assert!(!retired("0908c3a85098c08c.compute.dxil"));
     }
 
     #[test]

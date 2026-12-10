@@ -2465,9 +2465,33 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         map().as_mut().and_then(|m| gone(m, dest));
         return;
     };
-    // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
-        return;
+    // At the destination, in its block, when it fits the range the title gave it. GEN-LARP:
+    // one that does not (a compaction whose compacted size the card has not written yet is
+    // copied whole, and the host's sizes run past the console's) gets a range of a slab of
+    // its own instead of being dropped: the instances name it by its address there (the
+    // title's address maps to `gpu`), so the object keeps its shadows and reflections.
+    let larger = matches!(range_at(dest), Some((_, range, _)) if range > 0 && size > range);
+    let (block, span, lease) = if larger {
+        let Some(lease) = Lease::take(size) else {
+            map().as_mut().and_then(|m| gone(m, dest));
+            return;
+        };
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                "host ray tracing: a copy larger than the title's range is kept in a slab of its own \
+                 (said once)"
+            );
+        });
+        static KEPT: AtomicU64 = AtomicU64::new(0);
+        KEPT.fetch_add(1, Ordering::Relaxed);
+        (lease.resource.clone(), None, Some(Arc::new(lease)))
+    } else {
+        let Some((block, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" })
+        else {
+            return;
+        };
+        (block, span, None)
     };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
@@ -2497,7 +2521,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
-        let (resource, gpu) = (block, dest);
+        let (resource, gpu) = (block, lease.as_ref().map_or(dest, |l| l.gpu));
         // The copy's positions: the destination's own range again where it holds them, else a
         // new one.
         let fits = |s: &Structure| s.range.as_ref().zip(from_range.as_ref()).is_some_and(|(d, f)| d.len >= f.len);
@@ -2560,7 +2584,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 resource,
                 gpu,
                 size,
-                lease: None,
+                lease,
                 span,
                 top,
                 updatable,
