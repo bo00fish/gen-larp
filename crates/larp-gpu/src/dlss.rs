@@ -1753,7 +1753,7 @@ mod nr {
     use super::{GetParams, Layout, Map, Params, succeeded, wide};
     use std::ffi::c_void;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
     type Load = unsafe extern "C" fn(*const u16) -> i32;
     type Init = unsafe extern "C" fn(u64, *const u16, *mut c_void, i32, *const c_void) -> i32;
@@ -1852,32 +1852,91 @@ mod nr {
         Ok(())
     }
 
+    /// The model's settings read when its feature is made (OptiScaler-DLSSNR's
+    /// defaults, natural style): a change makes the feature again.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    struct Look {
+        preset: u32,
+        /// 0 standard, 1 natural, 2 cinematic.
+        style: u32,
+        intensity: f32,
+        structure: f32,
+        tone: f32,
+        /// -1: follows `structure`.
+        skin: f32,
+        auto_mask: u32,
+    }
+    const LOOK: Look = Look { preset: 0, style: 1, intensity: 1.0, structure: 1.0, tone: 1.0, skin: -1.0, auto_mask: 1 };
+    static WANTED: std::sync::Mutex<Look> = std::sync::Mutex::new(LOOK);
+    static BUILT: std::sync::Mutex<Option<(Look, [u32; 2], std::time::Instant)>> = std::sync::Mutex::new(None);
+    /// Features replaced, freed some frames later (never under the card).
+    static PARKED: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
+    static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn wanted() -> Look {
+        *WANTED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_look(m: &Map, look: Look) {
+        m.set_u32(c"DLSSNR.Hint.Render.Preset", look.preset);
+        m.set_u32(c"DLSSNR.Style", look.style);
+        m.set_f32(c"DLSSNR.Intensity", look.intensity);
+        m.set_f32(c"DLSSNR.LocalStructureStrength", look.structure);
+        m.set_f32(c"DLSSNR.LocalToneStrength", look.tone);
+        m.set_f32(c"DLSSNR.SkinStructureStrength", look.skin);
+        m.set_u32(c"DLSSNR.UseAutoMask", look.auto_mask);
+    }
+
     /// Makes the feature on `list` (open, run after it), for an output of
-    /// `output`; once.
+    /// `output`, with the wanted look; once, and again by [`record`] when
+    /// the look changes.
     pub(super) fn create(list: *mut c_void, output: [u32; 2]) {
-        let Some(nr) = NR.get() else { return };
         if FEATURE.load(Relaxed) != 0 {
             return;
         }
+        make(list, output);
+    }
+
+    fn make(list: *mut c_void, output: [u32; 2]) {
+        let Some(nr) = NR.get() else { return };
+        let look = wanted();
         let m = &nr.caps;
         m.set_u32(c"DLSSNR.Enabled", 1);
         m.set_u32(c"DLSSNR.Width", output[0]);
         m.set_u32(c"DLSSNR.Height", output[1]);
         m.set_u32(c"CreationNodeMask", 1);
         m.set_u32(c"VisibilityNodeMask", 1);
-        m.set_u32(c"DLSSNR.Hint.Render.Preset", 0);
-        m.set_f32(c"DLSSNR.Intensity", 1.0);
-        m.set_u32(c"DLSSNR.Style", 0);
+        set_look(m, look);
         let mut handle = std::ptr::null_mut();
         // SAFETY: an open host list, the core's map and an out pointer.
         let result = unsafe { (nr.create)(list, m.params.cast(), &mut handle) };
+        *BUILT.lock().unwrap_or_else(|e| e.into_inner()) = Some((look, output, std::time::Instant::now()));
         if result == 1 && !handle.is_null() {
-            FEATURE.store(handle as usize, Relaxed);
-            tracing::info!(output = format_args!("{}x{}", output[0], output[1]), "DLSS 5 neural rendering: feature made");
+            let old = FEATURE.swap(handle as usize, Relaxed);
+            if old > 1 {
+                PARKED.lock().unwrap_or_else(|e| e.into_inner()).push((old, FRAMES.load(Relaxed)));
+            }
+            tracing::info!(output = format_args!("{}x{}", output[0], output[1]), ?look, "DLSS 5 neural rendering: feature made");
         } else {
-            FEATURE.store(1, Relaxed);
-            tracing::warn!(result = format_args!("{:#x}", result as u32), "DLSS 5 neural rendering: NVIDIA's model refused the feature");
+            if FEATURE.load(Relaxed) == 0 {
+                FEATURE.store(1, Relaxed);
+            }
+            tracing::warn!(result = format_args!("{:#x}", result as u32), ?look, "DLSS 5 neural rendering: NVIDIA's model refused the feature");
         }
+    }
+
+    /// Frees replaced features 64 frames on.
+    fn free_parked(nr: &Nr) {
+        let now = FRAMES.fetch_add(1, Relaxed) + 1;
+        let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+        parked.retain(|&(handle, at)| {
+            if now < at + 64 {
+                return true;
+            }
+            // SAFETY: a feature of the model's, unused for 64 frames.
+            unsafe { (nr.release)(handle as *mut c_void) };
+            false
+        });
     }
 
     // ---- Milestone 2: the model on every frame. ----
@@ -1886,22 +1945,63 @@ mod nr {
     use windows::Win32::Graphics::Dxgi::Common::*;
     use windows::core::Interface;
 
-    /// How much of the model's picture is kept: `LARP_DLSSNR_STRENGTH`, 0 to 1
-    /// (1 default; 0 leaves DLSS's picture as it was).
-    fn strength() -> f32 {
-        static S: OnceLock<f32> = OnceLock::new();
-        *S.get_or_init(|| {
-            std::env::var("LARP_DLSSNR_STRENGTH").ok().and_then(|v| v.trim().parse::<f32>().ok()).map_or(1.0, |v| v.clamp(0.0, 1.0))
-        })
+    /// How much of the model's picture is kept (0 to 1; 0 leaves DLSS's
+    /// picture as it was) and the HDR value treated as paper white. From
+    /// `LARP_DLSSNR_STRENGTH` and `LARP_DLSSNR_WHITE` (1 and 1), and
+    /// `dlss5\tune.txt` (`strength=`, `white=`), read again every second
+    /// so that they can be tuned while the game runs.
+    static STRENGTH: AtomicU32 = AtomicU32::new(0);
+    static WHITE: AtomicU32 = AtomicU32::new(0);
+    static MODE: AtomicU32 = AtomicU32::new(1);
+    static CHROMA: AtomicU32 = AtomicU32::new(0);
+    static TUNED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+    fn env_f32(name: &str) -> Option<f32> {
+        std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok())
     }
 
-    /// The HDR value shown as paper white, mapped to the middle of the
-    /// model's range: `LARP_DLSSNR_WHITE` (1 default).
-    fn white() -> f32 {
-        static W: OnceLock<f32> = OnceLock::new();
-        *W.get_or_init(|| {
-            std::env::var("LARP_DLSSNR_WHITE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(1.0)
-        })
+    fn tune() -> (f32, f32) {
+        let mut at = TUNED_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+            *at = Some(std::time::Instant::now());
+            let mut strength = env_f32("LARP_DLSSNR_STRENGTH").unwrap_or(1.0);
+            // 0.25: picked from screenshots in game (1 and 4 came out dark and tinted).
+            let mut white = env_f32("LARP_DLSSNR_WHITE").unwrap_or(0.25);
+            let mut mode = env_f32("LARP_DLSSNR_MODE").unwrap_or(1.0);
+            let mut chroma = env_f32("LARP_DLSSNR_CHROMA").unwrap_or(0.0);
+            let mut look = LOOK;
+            if let Some(text) = folder().and_then(|d| std::fs::read_to_string(d.join("tune.txt")).ok()) {
+                for line in text.lines() {
+                    let Some((k, v)) = line.split_once('=') else { continue };
+                    let Ok(v) = v.trim().parse::<f32>() else { continue };
+                    match k.trim() {
+                        "strength" => strength = v,
+                        "white" => white = v,
+                        "mode" => mode = v,
+                        "chroma" => chroma = v,
+                        "preset" => look.preset = v.max(0.0) as u32,
+                        "style" => look.style = v.clamp(0.0, 2.0) as u32,
+                        "intensity" => look.intensity = v,
+                        "structure" => look.structure = v,
+                        "tone" => look.tone = v,
+                        "skin" => look.skin = v,
+                        "automask" => look.auto_mask = u32::from(v >= 0.5),
+                        _ => {}
+                    }
+                }
+            }
+            let strength = strength.clamp(0.0, 1.0);
+            let white = if white > 0.0 { white } else { 1.0 };
+            *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = look;
+            let mode = u32::from(mode >= 0.5);
+            let chroma = chroma.clamp(0.0, 1.0);
+            let was_mc = (MODE.swap(mode, Relaxed), f32::from_bits(CHROMA.swap(chroma.to_bits(), Relaxed)));
+            let was = (f32::from_bits(STRENGTH.swap(strength.to_bits(), Relaxed)), f32::from_bits(WHITE.swap(white.to_bits(), Relaxed)));
+            if was != (strength, white) || was_mc != (mode, chroma) {
+                tracing::info!(strength, white, mode, chroma, "DLSS 5 neural rendering: tuning");
+            }
+        }
+        (f32::from_bits(STRENGTH.load(Relaxed)), f32::from_bits(WHITE.load(Relaxed)))
     }
 
     const CONSTANTS: u32 = 8;
@@ -1915,7 +2015,12 @@ mod nr {
         hdr: u32,
         white: f32,
         strength: f32,
-        _pad: [u32; 3],
+        /// 0: the model's picture replaces DLSS's; 1: DLSS's colours lit by
+        /// the model (its luminance over DLSS's, the RenoDX way), with
+        /// `chroma` of the model's own colour.
+        mode: u32,
+        chroma: f32,
+        _pad: u32,
     }
 
     /// Encode: the picture (`u0`) into the model's range, a normal picture
@@ -1923,7 +2028,7 @@ mod nr {
     /// exactly undone by the resolve. Resolve: the model's picture (`u1`)
     /// back to the picture's range, blended into it (`u0`) by strength.
     const SHADER: &str = r#"
-cbuffer P : register(b0) { uint width; uint height; uint hdr; float white; float strength; uint p0; uint p1; uint p2; };
+cbuffer P : register(b0) { uint width; uint height; uint hdr; float white; float strength; uint mode; float chroma; uint p0; };
 RWTexture2D<float4> pic : register(u0);
 RWTexture2D<float4> work : register(u1);
 static const float3 W = float3(0.2126, 0.7152, 0.0722);
@@ -1964,6 +2069,12 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         x = s / (1.0 - ls) * white;
     } else {
         x = m;
+    }
+    if (mode == 1) {
+        float lc = dot(max(c.rgb, 0.0), W);
+        float lm = dot(max(x, 0.0), W);
+        float ratio = clamp((lm + 1e-4) / (lc + 1e-4), 0.25, 4.0);
+        x = lerp(c.rgb * ratio, x, chroma);
     }
     float3 r = lerp(c.rgb, x, strength);
     pic[t.xy] = float4(any(isnan(r)) ? c.rgb : r, c.a);
@@ -2183,10 +2294,21 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         hdr: bool,
     ) {
         let Some(nr) = NR.get() else { return };
-        let feature = FEATURE.load(Relaxed);
-        if feature <= 1 {
+        if FEATURE.load(Relaxed) <= 1 {
             return;
         }
+        let (strength, white) = tune();
+        free_parked(nr);
+        // A changed look makes the feature again, at most every 3 seconds
+        // (making it every frame wears out the driver).
+        let rebuild = BUILT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|(look, _, at)| look != wanted() && at.elapsed().as_secs() >= 3);
+        if rebuild {
+            let output = BUILT.lock().unwrap_or_else(|e| e.into_inner()).map_or([0, 0], |b| b.1);
+            let _held = super::lock();
+            make(list.list.as_raw(), output);
+            state.after_foreign(list);
+        }
+        let feature = FEATURE.load(Relaxed);
         // SAFETY: the host texture of the title's output, alive through this call.
         let Some(pic) = (unsafe { ID3D12Resource::from_raw_borrowed(&out) }) else { return };
         let Some(host) = crate::host::host() else { return };
@@ -2197,7 +2319,16 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         let Some((input, output)) = surfaces(&host.device, size) else { return };
         let l = &list.list;
         crate::cardzones::own(list, "layer: DLSS 5 neural rendering");
-        let c = Consts { width: size[0], height: size[1], hdr: u32::from(hdr), white: white(), strength: strength(), _pad: [0; 3] };
+        let c = Consts {
+            width: size[0],
+            height: size[1],
+            hdr: u32::from(hdr),
+            white,
+            strength,
+            mode: MODE.load(Relaxed),
+            chroma: f32::from_bits(CHROMA.load(Relaxed)),
+            _pad: 0,
+        };
         uav_wait(l, pic);
         dispatch(&host.device, l, p, &p.encode, pic, desc.Format, &input, &c);
         uav_wait(l, &input);
@@ -2236,8 +2367,7 @@ void resolve(uint3 t : SV_DispatchThreadID) {
             }
             m.set_f32(c"DLSSNR.MVecScaleX", if scale[0] == 0.0 { 1.0 } else { scale[0] });
             m.set_f32(c"DLSSNR.MVecScaleY", if scale[1] == 0.0 { 1.0 } else { scale[1] });
-            m.set_f32(c"DLSSNR.Intensity", 1.0);
-            m.set_u32(c"DLSSNR.Style", 0);
+            set_look(m, wanted());
             // SAFETY: an open host list, the live feature and the core's map.
             unsafe { (nr.evaluate)(l.as_raw(), feature as *const c_void, m.params.cast()) }
         };
