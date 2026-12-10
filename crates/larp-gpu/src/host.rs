@@ -13995,6 +13995,8 @@ impl Host {
         }
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
+        // DLSS 5 on the finished picture, before the HUD's planes go over it.
+        crate::dlss::nr_present(self, shown);
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {

@@ -1749,6 +1749,22 @@ pub(crate) fn report(frames: f64) {
 /// `nvngx.dll_gen-larp-dlssnr.dll` (`larp-dlssnr-fwd`), the caller the model
 /// accepts. `LARP_DLSSNR=1` asks for it. The approach follows
 /// OptiScaler-DLSSNR (Dagherbou, GPL-3.0).
+/// DLSS 5 runs on the finished picture at the present (the title's first
+/// plane: graded, in SDR, without the HUD), as Veyra and RenoDX feed the
+/// model, rather than on DLSS's linear HDR output. `LARP_DLSSNR_AT=dlss`
+/// puts it back after DLSS.
+pub(crate) fn nr_at_present() -> bool {
+    static AT: OnceLock<bool> = OnceLock::new();
+    *AT.get_or_init(|| nr::asked() && !std::env::var("LARP_DLSSNR_AT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("dlss")))
+}
+
+/// DLSS 5 on the picture `shown` is about to present (see [`nr_at_present`]).
+pub(crate) fn nr_present(host: &crate::host::Host, shown: &crate::resource::HostTexture) {
+    if nr_at_present() {
+        nr::at_present(host, shown);
+    }
+}
+
 mod nr {
     use super::{GetParams, Layout, Map, Params, succeeded, wide};
     use std::ffi::c_void;
@@ -1866,6 +1882,8 @@ mod nr {
         skin: f32,
         auto_mask: u32,
     }
+    /// Natural style at full intensity (on the finished picture 0.6 was too
+    /// faint to see); `dlss5\tune.txt` lowers it.
     const LOOK: Look = Look { preset: 0, style: 1, intensity: 1.0, structure: 1.0, tone: 1.0, skin: -1.0, auto_mask: 1 };
     static WANTED: std::sync::Mutex<Look> = std::sync::Mutex::new(LOOK);
     static BUILT: std::sync::Mutex<Option<(Look, [u32; 2], std::time::Instant)>> = std::sync::Mutex::new(None);
@@ -1954,6 +1972,8 @@ mod nr {
     static WHITE: AtomicU32 = AtomicU32::new(0);
     static MODE: AtomicU32 = AtomicU32::new(1);
     static CHROMA: AtomicU32 = AtomicU32::new(0);
+    static FLOOR: AtomicU32 = AtomicU32::new(0);
+    static CEIL: AtomicU32 = AtomicU32::new(0);
     static TUNED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
     fn env_f32(name: &str) -> Option<f32> {
@@ -1965,11 +1985,18 @@ mod nr {
         if at.is_none_or(|t| t.elapsed().as_secs() >= 1) {
             *at = Some(std::time::Instant::now());
             let mut strength = env_f32("LARP_DLSSNR_STRENGTH").unwrap_or(1.0);
-            // 0.25: picked from screenshots in game (1 and 4 came out dark and tinted).
-            let mut white = env_f32("LARP_DLSSNR_WHITE").unwrap_or(0.25);
-            let mut mode = env_f32("LARP_DLSSNR_MODE").unwrap_or(1.0);
+            // A scale on the white point measured from the scene (1: the
+            // frame's average lands at mid-grey for the model).
+            let mut white = env_f32("LARP_DLSSNR_WHITE").unwrap_or(1.0);
+            // On the finished picture the model's answer is used as it is
+            // (0); on DLSS's HDR output its light on DLSS's colours (1).
+            let mut mode = env_f32("LARP_DLSSNR_MODE").unwrap_or(if super::nr_at_present() { 0.0 } else { 1.0 });
             let mut chroma = env_f32("LARP_DLSSNR_CHROMA").unwrap_or(0.0);
             let mut look = LOOK;
+            // Never more than 10% darker, at most 1.4x brighter: DLSS 5
+            // players' settings for bright pictures without grain.
+            let mut floor = env_f32("LARP_DLSSNR_FLOOR").unwrap_or(0.9);
+            let mut ceil = env_f32("LARP_DLSSNR_CEIL").unwrap_or(1.4);
             if let Some(text) = folder().and_then(|d| std::fs::read_to_string(d.join("tune.txt")).ok()) {
                 for line in text.lines() {
                     let Some((k, v)) = line.split_once('=') else { continue };
@@ -1979,6 +2006,8 @@ mod nr {
                         "white" => white = v,
                         "mode" => mode = v,
                         "chroma" => chroma = v,
+                        "floor" => floor = v,
+                        "ceil" => ceil = v,
                         "preset" => look.preset = v.max(0.0) as u32,
                         "style" => look.style = v.clamp(0.0, 2.0) as u32,
                         "intensity" => look.intensity = v,
@@ -1993,18 +2022,21 @@ mod nr {
             let strength = strength.clamp(0.0, 1.0);
             let white = if white > 0.0 { white } else { 1.0 };
             *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = look;
-            let mode = u32::from(mode >= 0.5);
+            let mode = mode.round().clamp(0.0, 3.0) as u32;
             let chroma = chroma.clamp(0.0, 1.0);
+            let floor = floor.clamp(0.05, 1.0);
+            let ceil = ceil.clamp(1.0, 8.0);
+            let was_floor = (f32::from_bits(FLOOR.swap(floor.to_bits(), Relaxed)), f32::from_bits(CEIL.swap(ceil.to_bits(), Relaxed)));
             let was_mc = (MODE.swap(mode, Relaxed), f32::from_bits(CHROMA.swap(chroma.to_bits(), Relaxed)));
             let was = (f32::from_bits(STRENGTH.swap(strength.to_bits(), Relaxed)), f32::from_bits(WHITE.swap(white.to_bits(), Relaxed)));
-            if was != (strength, white) || was_mc != (mode, chroma) {
-                tracing::info!(strength, white, mode, chroma, "DLSS 5 neural rendering: tuning");
+            if was != (strength, white) || was_mc != (mode, chroma) || was_floor != (floor, ceil) {
+                tracing::info!(strength, white, mode, chroma, floor, ceil, "DLSS 5 neural rendering: tuning");
             }
         }
         (f32::from_bits(STRENGTH.load(Relaxed)), f32::from_bits(WHITE.load(Relaxed)))
     }
 
-    const CONSTANTS: u32 = 8;
+    const CONSTANTS: u32 = 12;
     const RING: u32 = 64;
 
     #[repr(C)]
@@ -2020,7 +2052,12 @@ mod nr {
         /// `chroma` of the model's own colour.
         mode: u32,
         chroma: f32,
-        _pad: u32,
+        /// The least the model may scale a pixel's light (1: never darker).
+        floor: f32,
+        /// The most it may brighten one (1.3 to 1.5 keeps dark pixels from
+        /// turning into coloured grain, by DLSS 5 players' accounts).
+        ceil: f32,
+        _pad: [u32; 3],
     }
 
     /// Encode: the picture (`u0`) into the model's range, a normal picture
@@ -2028,10 +2065,40 @@ mod nr {
     /// exactly undone by the resolve. Resolve: the model's picture (`u1`)
     /// back to the picture's range, blended into it (`u0`) by strength.
     const SHADER: &str = r#"
-cbuffer P : register(b0) { uint width; uint height; uint hdr; float white; float strength; uint mode; float chroma; uint p0; };
+cbuffer P : register(b0) { uint width; uint height; uint hdr; float white; float strength; uint mode; float chroma; float floor_; float ceil_; uint q0; uint q1; uint q2; };
 RWTexture2D<float4> pic : register(u0);
 RWTexture2D<float4> work : register(u1);
+// x: the scene's white point, measured on the card and followed slowly;
+// y: 1 once measured.
+RWTexture2D<float4> meter : register(u2);
 static const float3 W = float3(0.2126, 0.7152, 0.0722);
+groupshared float sums[1024];
+// Measures the frame's brightness on a 32x32 grid (geometric mean, so a
+// bright sky does not swamp it) and picks the white point that puts that
+// mean at mid-grey (0.45) after the encode -- OptiScaler-DLSSNR's target.
+[numthreads(32, 32, 1)]
+void measure(uint3 t : SV_GroupThreadID, uint i : SV_GroupIndex) {
+    uint2 at = uint2((t.x + 0.5) * width / 32.0, (t.y + 0.5) * height / 32.0);
+    float l = dot(max(pic[at].rgb, 0.0), W);
+    sums[i] = log(max(l, 1e-4));
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint n = 512; n > 0; n >>= 1) {
+        if (i < n) sums[i] += sums[i + n];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (i == 0) {
+        float mean = exp(sums[0] / 1024.0);
+        // 0.45 in sRGB is 0.171 linear; Reinhard l/(1+l) = 0.171 at l = 0.206.
+        float wp = clamp(mean / 0.206, 0.01, 10000.0);
+        float4 m = meter[uint2(0, 0)];
+        float was = m.y > 0.5 && isfinite(m.x) && m.x > 0.0 ? m.x : wp;
+        meter[uint2(0, 0)] = float4(lerp(was, wp, 0.05), 1.0, 0.0, 0.0);
+    }
+}
+float whiteNow() {
+    float m = meter[uint2(0, 0)].x;
+    return max((m > 0.0 && isfinite(m) ? m : 1.0) * white, 1e-4);
+}
 float3 toGamma(float3 x) {
     x = saturate(x);
     float3 lo = x * 12.92;
@@ -2050,7 +2117,7 @@ void encode(uint3 t : SV_DispatchThreadID) {
     float3 c = max(pic[t.xy].rgb, 0.0);
     float3 s;
     if (hdr != 0) {
-        float3 x = c / white;
+        float3 x = c / whiteNow();
         s = toGamma(x / (1.0 + dot(x, W)));
     } else {
         s = saturate(c);
@@ -2062,24 +2129,83 @@ void resolve(uint3 t : SV_DispatchThreadID) {
     if (t.x >= width || t.y >= height) return;
     float4 c = pic[t.xy];
     float3 m = saturate(work[t.xy].rgb);
+    // Debug views: 2 = the picture the model was shown, 3 = its raw answer,
+    // both on screen as they are (no curve undone).
+    if (mode >= 2) { pic[t.xy] = float4(fromGamma(m), c.a); return; }
     float3 x;
     if (hdr != 0) {
         float3 s = fromGamma(m);
         float ls = min(dot(s, W), 0.985);
-        x = s / (1.0 - ls) * white;
+        x = s / (1.0 - ls) * whiteNow();
     } else {
         x = m;
     }
     if (mode == 1) {
         float lc = dot(max(c.rgb, 0.0), W);
         float lm = dot(max(x, 0.0), W);
-        float ratio = clamp((lm + 1e-4) / (lc + 1e-4), 0.25, 4.0);
+        float ratio = clamp((lm + 1e-4) / (lc + 1e-4), floor_, ceil_);
         x = lerp(c.rgb * ratio, x, chroma);
     }
     float3 r = lerp(c.rgb, x, strength);
     pic[t.xy] = float4(any(isnan(r)) ? c.rgb : r, c.a);
 }
 "#;
+
+
+    /// Runs the model on `input` into `output` (both `size`), with the
+    /// frame's depth and motion vectors (`render` of them used).
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate(
+        nr: &Nr,
+        l: &ID3D12GraphicsCommandList,
+        feature: usize,
+        input: &ID3D12Resource,
+        output: &ID3D12Resource,
+        depth: *mut c_void,
+        vectors: *mut c_void,
+        size: [u32; 2],
+        render: [u32; 2],
+        scale: [f32; 2],
+        depth_inverted: bool,
+        reset: bool,
+    ) -> i32 {
+        let _held = super::lock();
+        let m = &nr.caps;
+        m.set_pointer(c"DLSSNR.Color", input.as_raw());
+        m.set_pointer(c"DLSSNR.Depth", depth);
+        m.set_pointer(c"DLSSNR.MVec", vectors);
+        m.set_pointer(c"DLSSNR.Output", output.as_raw());
+        m.set_u32(c"DLSSNR.Enabled", 1);
+        m.set_u32(c"DLSSNR.Width", size[0]);
+        m.set_u32(c"DLSSNR.Height", size[1]);
+        m.set_u32(c"DLSSNR.DepthInverted", u32::from(depth_inverted));
+        m.set_u32(c"DLSSNR.Reset", u32::from(reset));
+        for (name, v) in [
+            (c"DLSSNR.ColorSubrectBaseX", 0),
+            (c"DLSSNR.ColorSubrectBaseY", 0),
+            (c"DLSSNR.ColorSubrectWidth", size[0]),
+            (c"DLSSNR.ColorSubrectHeight", size[1]),
+            (c"DLSSNR.OutputSubrectBaseX", 0),
+            (c"DLSSNR.OutputSubrectBaseY", 0),
+            (c"DLSSNR.OutputSubrectWidth", size[0]),
+            (c"DLSSNR.OutputSubrectHeight", size[1]),
+            (c"DLSSNR.DepthSubrectBaseX", 0),
+            (c"DLSSNR.DepthSubrectBaseY", 0),
+            (c"DLSSNR.DepthSubrectWidth", render[0]),
+            (c"DLSSNR.DepthSubrectHeight", render[1]),
+            (c"DLSSNR.MVecSubrectBaseX", 0),
+            (c"DLSSNR.MVecSubrectBaseY", 0),
+            (c"DLSSNR.MVecSubrectWidth", render[0]),
+            (c"DLSSNR.MVecSubrectHeight", render[1]),
+        ] {
+            m.set_u32(name, v);
+        }
+        m.set_f32(c"DLSSNR.MVecScaleX", if scale[0] == 0.0 { 1.0 } else { scale[0] });
+        m.set_f32(c"DLSSNR.MVecScaleY", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+        set_look(m, wanted());
+        // SAFETY: an open host list, the live feature and the core's map.
+        unsafe { (nr.evaluate)(l.as_raw(), feature as *const c_void, m.params.cast()) }
+    }
 
     struct Pass {
         heap: ID3D12DescriptorHeap,
@@ -2090,6 +2216,9 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         root: ID3D12RootSignature,
         encode: ID3D12PipelineState,
         resolve: ID3D12PipelineState,
+        measure: ID3D12PipelineState,
+        /// 1x1: the measured white point, kept across frames.
+        meter: ID3D12Resource,
     }
     // SAFETY: D3D12 objects are free-threaded.
     unsafe impl Send for Pass {}
@@ -2113,7 +2242,7 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-            NumDescriptors: 2,
+            NumDescriptors: 3,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: 0,
@@ -2137,6 +2266,8 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         };
         let encode = crate::host::compile(SHADER, s!("encode"), s!("cs_5_1"))?;
         let resolve = crate::host::compile(SHADER, s!("resolve"), s!("cs_5_1"))?;
+        let measure = crate::host::compile(SHADER, s!("measure"), s!("cs_5_1"))?;
+        let meter = texture(device, [1, 1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS)?;
         // SAFETY: valid descriptions and compiled code.
         unsafe {
             let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
@@ -2153,9 +2284,10 @@ void resolve(uint3 t : SV_DispatchThreadID) {
             };
             let encode = pso(&encode)?;
             let resolve = pso(&resolve)?;
+            let measure = pso(&measure)?;
             let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
-                NumDescriptors: RING * 2,
+                NumDescriptors: RING * 3,
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;
@@ -2168,6 +2300,8 @@ void resolve(uint3 t : SV_DispatchThreadID) {
                 root,
                 encode,
                 resolve,
+                measure,
+                meter,
             })
         }
     }
@@ -2257,7 +2391,7 @@ void resolve(uint3 t : SV_DispatchThreadID) {
     }
 
     fn dispatch(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, p: &Pass, pso: &ID3D12PipelineState, pic: &ID3D12Resource, pic_format: DXGI_FORMAT, work: &ID3D12Resource, c: &Consts) {
-        let slot = (p.next.fetch_add(1, Relaxed) % RING) as usize * 2;
+        let slot = (p.next.fetch_add(1, Relaxed) % RING) as usize * 3;
         let step = p.step as usize;
         let uav = |format| D3D12_UNORDERED_ACCESS_VIEW_DESC {
             Format: format,
@@ -2268,12 +2402,17 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         unsafe {
             device.CreateUnorderedAccessView(pic, None, Some(&uav(pic_format)), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: p.cpu + slot * step });
             device.CreateUnorderedAccessView(work, None, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: p.cpu + (slot + 1) * step });
+            device.CreateUnorderedAccessView(&p.meter, None, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: p.cpu + (slot + 2) * step });
             list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
             list.SetComputeRootSignature(&p.root);
             list.SetPipelineState(pso);
             list.SetComputeRoot32BitConstants(0, CONSTANTS, std::ptr::from_ref(c).cast(), 0);
             list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: p.gpu + (slot * step) as u64 });
-            list.Dispatch(c.width.div_ceil(8), c.height.div_ceil(8), 1);
+            if std::ptr::eq(pso, &p.measure) {
+                list.Dispatch(1, 1, 1);
+            } else {
+                list.Dispatch(c.width.div_ceil(8), c.height.div_ceil(8), 1);
+            }
         }
     }
 
@@ -2293,6 +2432,9 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         reset: bool,
         hdr: bool,
     ) {
+        if super::nr_at_present() {
+            return;
+        }
         let Some(nr) = NR.get() else { return };
         if FEATURE.load(Relaxed) <= 1 {
             return;
@@ -2327,50 +2469,19 @@ void resolve(uint3 t : SV_DispatchThreadID) {
             strength,
             mode: MODE.load(Relaxed),
             chroma: f32::from_bits(CHROMA.load(Relaxed)),
-            _pad: 0,
+            floor: f32::from_bits(FLOOR.load(Relaxed)),
+            ceil: f32::from_bits(CEIL.load(Relaxed)),
+            _pad: [0; 3],
         };
         uav_wait(l, pic);
+        if hdr {
+            dispatch(&host.device, l, p, &p.measure, pic, desc.Format, &input, &c);
+            uav_wait(l, &p.meter);
+        }
         dispatch(&host.device, l, p, &p.encode, pic, desc.Format, &input, &c);
         uav_wait(l, &input);
         transition(l, &input, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        let result = {
-            let _held = super::lock();
-            let m = &nr.caps;
-            m.set_pointer(c"DLSSNR.Color", input.as_raw());
-            m.set_pointer(c"DLSSNR.Depth", depth);
-            m.set_pointer(c"DLSSNR.MVec", vectors);
-            m.set_pointer(c"DLSSNR.Output", output.as_raw());
-            m.set_u32(c"DLSSNR.Enabled", 1);
-            m.set_u32(c"DLSSNR.Width", size[0]);
-            m.set_u32(c"DLSSNR.Height", size[1]);
-            m.set_u32(c"DLSSNR.DepthInverted", u32::from(depth_inverted));
-            m.set_u32(c"DLSSNR.Reset", u32::from(reset));
-            for (name, v) in [
-                (c"DLSSNR.ColorSubrectBaseX", 0),
-                (c"DLSSNR.ColorSubrectBaseY", 0),
-                (c"DLSSNR.ColorSubrectWidth", size[0]),
-                (c"DLSSNR.ColorSubrectHeight", size[1]),
-                (c"DLSSNR.OutputSubrectBaseX", 0),
-                (c"DLSSNR.OutputSubrectBaseY", 0),
-                (c"DLSSNR.OutputSubrectWidth", size[0]),
-                (c"DLSSNR.OutputSubrectHeight", size[1]),
-                (c"DLSSNR.DepthSubrectBaseX", 0),
-                (c"DLSSNR.DepthSubrectBaseY", 0),
-                (c"DLSSNR.DepthSubrectWidth", render[0]),
-                (c"DLSSNR.DepthSubrectHeight", render[1]),
-                (c"DLSSNR.MVecSubrectBaseX", 0),
-                (c"DLSSNR.MVecSubrectBaseY", 0),
-                (c"DLSSNR.MVecSubrectWidth", render[0]),
-                (c"DLSSNR.MVecSubrectHeight", render[1]),
-            ] {
-                m.set_u32(name, v);
-            }
-            m.set_f32(c"DLSSNR.MVecScaleX", if scale[0] == 0.0 { 1.0 } else { scale[0] });
-            m.set_f32(c"DLSSNR.MVecScaleY", if scale[1] == 0.0 { 1.0 } else { scale[1] });
-            set_look(m, wanted());
-            // SAFETY: an open host list, the live feature and the core's map.
-            unsafe { (nr.evaluate)(l.as_raw(), feature as *const c_void, m.params.cast()) }
-        };
+        let result = evaluate(nr, l, feature, &input, &output, depth, vectors, size, render, scale, depth_inverted, reset);
         transition(l, &input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         uav_wait(l, &output);
         list.keep(&input);
@@ -2378,7 +2489,8 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         static FAILS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if result == 1 {
-            dispatch(&host.device, l, p, &p.resolve, pic, desc.Format, &output, &c);
+            let shown = if c.mode == 2 { &input } else { &output };
+            dispatch(&host.device, l, p, &p.resolve, pic, desc.Format, shown, &c);
             let n = RUNS.fetch_add(1, Relaxed) + 1;
             if n == 1 || n.is_power_of_two() && n >= 256 {
                 tracing::info!(runs = n, failed = FAILS.load(Relaxed), strength = c.strength, white = c.white, hdr, "DLSS 5 neural rendering: the model ran on the frame");
@@ -2390,6 +2502,178 @@ void resolve(uint3 t : SV_DispatchThreadID) {
             }
         }
         state.after_foreign(list);
+    }
+
+    /// The finished picture's copy the model works on: as the title's, and
+    /// writable by shaders. Kept; another size or format makes it again.
+    static FINISHED_COPY: std::sync::Mutex<Option<(D3D12_RESOURCE_DESC, ID3D12Resource)>> = std::sync::Mutex::new(None);
+    /// The list the pass records into, one for the run (reset each frame,
+    /// as the present's own copy list is).
+    static PRESENT_LIST: std::sync::Mutex<Option<PresentList>> = std::sync::Mutex::new(None);
+    struct PresentList(crate::host::HostList);
+    // SAFETY: used only under PRESENT_LIST's lock, on the presenting thread.
+    unsafe impl Send for PresentList {}
+    impl std::ops::Deref for PresentList {
+        type Target = crate::host::HostList;
+        fn deref(&self) -> &crate::host::HostList {
+            &self.0
+        }
+    }
+
+    /// A typed format shaders may write for the title's picture format.
+    fn writable(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+        Some(match format.0 {
+            27..=32 => DXGI_FORMAT_R8G8B8A8_UNORM,
+            87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM,
+            23..=25 => DXGI_FORMAT_R10G10B10A2_UNORM,
+            9..=14 => DXGI_FORMAT_R16G16B16A16_FLOAT,
+            _ => return None,
+        })
+    }
+
+    fn finished_copy(device: &ID3D12Device, of: &D3D12_RESOURCE_DESC) -> Option<ID3D12Resource> {
+        let mut held = FINISHED_COPY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut want = *of;
+        want.Alignment = 0;
+        want.MipLevels = 1;
+        want.Format = writable(of.Format)?;
+        want.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        let same = |d: &D3D12_RESOURCE_DESC| d.Width == want.Width && d.Height == want.Height && d.Format == want.Format;
+        if !held.as_ref().is_some_and(|(d, _)| same(d)) {
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let mut out: Option<ID3D12Resource> = None;
+            // SAFETY: valid descriptions and an out pointer.
+            let made = unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &want, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, None, &mut out) };
+            let Some(made) = made.ok().and(out) else {
+                tracing::warn!("DLSS 5 neural rendering: the finished picture's copy was not made");
+                return None;
+            };
+            if let Some(old) = held.take() {
+                // The card may still read it.
+                std::mem::forget(old);
+            }
+            *held = Some((want, made));
+        }
+        held.as_ref().map(|(_, r)| r.clone())
+    }
+
+    /// The model on the finished picture: copied out, shown to the model as
+    /// it is (SDR, what the model was made for), its answer blended back by
+    /// strength, and copied in again before the HUD is laid over it.
+    pub(super) fn at_present(host: &crate::host::Host, shown: &crate::resource::HostTexture) {
+        // Where the pass stopped, counted and said now and then.
+        static STOPS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+        let stop = |at: usize| {
+            let n = STOPS[at].fetch_add(1, Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() && n >= 64 {
+                const WHY: [&str; 8] = ["no model", "no feature", "strength 0", "no depth or motion", "picture format", "colour passes", "surfaces", "list"];
+                tracing::info!(why = WHY[at], times = n, "DLSS 5 neural rendering at the present: not run this frame");
+            }
+        };
+        let Some(nr) = NR.get() else { return stop(0) };
+        if FEATURE.load(Relaxed) <= 1 {
+            return stop(1);
+        }
+        let (strength, white) = tune();
+        if strength <= 0.0 {
+            return stop(2);
+        }
+        let Some((guides, [depth, vectors], render, _vectors_size, scale, reset, depth_inverted)) = crate::dlssfg::nr_guides() else {
+            return stop(3);
+        };
+        free_parked(nr);
+        let texture = &shown.texture;
+        // SAFETY: a live resource.
+        let desc = unsafe { texture.GetDesc() };
+        let size = [desc.Width as u32, desc.Height];
+        let Some(format) = writable(desc.Format) else { return stop(4) };
+        let device = &host.device;
+        let Some(p) = pass(device) else { return stop(5) };
+        let Some((input, output)) = surfaces(device, size) else { return stop(6) };
+        let Some(pic) = finished_copy(device, &desc) else { return stop(6) };
+        let mut slot = PRESENT_LIST.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            match host.new_list() {
+                Ok(list) => {
+                    list.close();
+                    *slot = Some(PresentList(list));
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "DLSS 5 neural rendering: no list for the present");
+                    return;
+                }
+            }
+        }
+        let Some(hl) = slot.as_ref() else { return };
+        hl.reset();
+        hl.note_gpu_work();
+        let l = &hl.list;
+        crate::cardzones::layer(l, false, "layer: DLSS 5 neural rendering at the present");
+        // A changed look makes the feature again, at most every 3 seconds.
+        let rebuild = BUILT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|(look, _, at)| look != wanted() && at.elapsed().as_secs() >= 3);
+        if rebuild {
+            let out = BUILT.lock().unwrap_or_else(|e| e.into_inner()).map_or([0, 0], |b| b.1);
+            let _held = super::lock();
+            make(l.as_raw(), out);
+        }
+        let feature = FEATURE.load(Relaxed);
+        let c = Consts {
+            width: size[0],
+            height: size[1],
+            hdr: 0,
+            white,
+            strength,
+            mode: MODE.load(Relaxed),
+            chroma: f32::from_bits(CHROMA.load(Relaxed)),
+            floor: f32::from_bits(FLOOR.load(Relaxed)),
+            ceil: f32::from_bits(CEIL.load(Relaxed)),
+            _pad: [0; 3],
+        };
+        // The title's picture out to the copy.
+        let (there, back) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+        crate::barriers::record_textures(l, &there);
+        transition(l, &pic, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+        // SAFETY: an open list; same size, formats of one family.
+        unsafe { l.CopyResource(&pic, texture) };
+        transition(l, &pic, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        crate::barriers::record_textures(l, &back);
+        dispatch(device, l, p, &p.encode, &pic, format, &input, &c);
+        uav_wait(l, &input);
+        transition(l, &input, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        let result = evaluate(nr, l, feature, &input, &output, depth, vectors, size, render, scale, depth_inverted, reset);
+        transition(l, &input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        uav_wait(l, &output);
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static FAILS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if result == 1 {
+            let shown_now = if c.mode == 2 { &input } else { &output };
+            dispatch(device, l, p, &p.resolve, &pic, format, shown_now, &c);
+            uav_wait(l, &pic);
+            // The answer back into the title's picture.
+            let (there, back) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_DEST);
+            crate::barriers::record_textures(l, &there);
+            transition(l, &pic, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            // SAFETY: as above.
+            unsafe { l.CopyResource(texture, &pic) };
+            transition(l, &pic, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            crate::barriers::record_textures(l, &back);
+            let n = RUNS.fetch_add(1, Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() && n >= 256 {
+                tracing::info!(runs = n, failed = FAILS.load(Relaxed), strength, mode = c.mode, format = desc.Format.0, "DLSS 5 neural rendering: the model ran on the finished picture");
+            }
+        } else {
+            let n = FAILS.fetch_add(1, Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() {
+                tracing::warn!(result = format_args!("{:#x}", result as u32), failed = n, "DLSS 5 neural rendering: NVIDIA's model refused the frame; the picture kept");
+            }
+        }
+        hl.keep(&input);
+        hl.keep(&output);
+        hl.keep(&pic);
+        hl.hold(Box::new(guides));
+        crate::cardzones::layer_close(l);
+        hl.close();
+        host.execute(&[&**hl]);
     }
 
 }

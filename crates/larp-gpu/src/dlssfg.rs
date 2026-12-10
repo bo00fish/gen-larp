@@ -584,7 +584,7 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    if generated_each() == 0 {
+    if generated_each() == 0 && !crate::dlss::nr_at_present() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -632,6 +632,17 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
     };
     pending_input(title_list, Some(inputs));
+}
+
+/// The last submitted frame's depth and motion vector copies (in the
+/// shader-read state), for DLSS 5 at the present: the copies, the render
+/// size, the part of the vectors used, their scale, reset and whether depth
+/// is inverted. Read before frame generation takes them.
+pub(crate) fn nr_guides() -> Option<(Arc<dyn std::any::Any + Send + Sync>, [*mut std::ffi::c_void; 2], [u32; 2], [u32; 2], [f32; 2], bool, bool)> {
+    let held = held(&SUBMITTED);
+    let i = held.as_ref()?;
+    let keep: Arc<dyn std::any::Any + Send + Sync> = i.copies.clone();
+    Some((keep, [i.copies.depth.as_raw(), i.copies.vectors.as_raw()], i.render, i.vectors_size, i.vectors_scale, i.reset, i.depth_inverted))
 }
 
 fn pending_input(title_list: This, inputs: Option<Inputs>) {
