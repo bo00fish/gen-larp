@@ -467,17 +467,18 @@ pub fn show_window(window: isize, show: bool) {
             if ex & WS_EX_LAYERED as isize != 0 {
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             }
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             ShowWindow(hwnd, SW_SHOW);
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
         } else {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            const STEPS: u32 = 24;
+            const STEPS: u32 = 40;
             for i in (0..STEPS).rev() {
                 let t = i as f32 / STEPS as f32;
                 SetLayeredWindowAttributes(hwnd, 0, (255.0 * t * t * (3.0 - 2.0 * t)) as u8, LWA_ALPHA);
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(Duration::from_millis(15));
             }
             ShowWindow(hwnd, SW_HIDE);
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -526,6 +527,7 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     let started = Instant::now();
     let mut shown_at: Option<Instant> = None;
     let mut alt_f10 = false;
+    let mut covering = false;
     let code = loop {
         while let Ok(line) = lines.try_recv() {
             if let Some(f) = log.as_mut() {
@@ -542,6 +544,15 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
             let _ = child.kill();
         }
         alt_f10 = now;
+        // While the game loads, the launcher stays in front of the game's window (which the
+        // engine makes early), so the game shows only when the launcher fades out over it.
+        if shown_at.is_none() && !covering && req.window != 0 && window_of(child.id()).is_some() {
+            covering = true;
+            // SAFETY: our own window.
+            unsafe {
+                SetWindowPos(req.window as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         if shown_at.is_none() {
             // SAFETY: our event, polled without waiting.
             let presented = !event.is_null() && unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0;
