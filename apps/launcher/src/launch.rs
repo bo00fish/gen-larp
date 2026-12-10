@@ -215,6 +215,14 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     if dlss.is_dir() {
         c.env("LARP_DLSS_PATH", &dlss);
     }
+    // DLSS 5 is NVIDIA's neural rendering model, run by the engine on the
+    // finished picture: on when it is chosen and the player has put the
+    // model (nvngx_dlssnr.dll, never shipped with GEN-LARP) in dlss5\
+    // beside GEN-LARP's forwarder.
+    let neural = wants_dlss5
+        && paths.root.join("dlss5").join("nvngx_dlssnr.dll").is_file()
+        && paths.root.join("dlss5").join("nvngx.dll_gen-larp-dlssnr.dll").is_file();
+    set_or_remove(&mut c, "LARP_DLSSNR", neural.then_some("1"));
     let fsr = paths.root.join("fsr");
     if fsr.is_dir() {
         c.env("LARP_FSR_PATH", &fsr);

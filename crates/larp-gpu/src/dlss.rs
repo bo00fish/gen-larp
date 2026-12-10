@@ -1882,9 +1882,11 @@ mod nr {
         skin: f32,
         auto_mask: u32,
     }
-    /// Natural style at full intensity (on the finished picture 0.6 was too
-    /// faint to see); `dlss5\tune.txt` lowers it.
-    const LOOK: Look = Look { preset: 0, style: 1, intensity: 1.0, structure: 1.0, tone: 1.0, skin: -1.0, auto_mask: 1 };
+    /// Standard style (stronger than natural) at intensity 1.5 with local
+    /// structure and tone 1.25: on the finished picture 0.6 was too faint
+    /// to see and players asked for a strong look. `dlss5\tune.txt`
+    /// (style, intensity, structure, tone, skin) changes it in play.
+    const LOOK: Look = Look { preset: 0, style: 0, intensity: 1.5, structure: 1.25, tone: 1.25, skin: -1.0, auto_mask: 1 };
     static WANTED: std::sync::Mutex<Look> = std::sync::Mutex::new(LOOK);
     static BUILT: std::sync::Mutex<Option<(Look, [u32; 2], std::time::Instant)>> = std::sync::Mutex::new(None);
     /// Features replaced, freed some frames later (never under the card).
