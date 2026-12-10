@@ -72,4 +72,8 @@ $iscc = @(
 if (-not $iscc) { throw "Inno Setup 6 is not installed (winget install JRSoftware.InnoSetup)" }
 & $iscc "/DAppVersion=$Version" (Join-Path $PSScriptRoot "GEN-LARP.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+# The small update for players who already have GEN-LARP (changed files only).
+& $iscc "/DAppVersion=$Version" (Join-Path $PSScriptRoot "GEN-LARP-update.iss")
+if ($LASTEXITCODE -ne 0) { throw "ISCC (update) failed" }
+Get-Item (Join-Path $root "target\dist\GEN-LARP-Update-$Version.exe") | Select-Object FullName, @{n = "MB"; e = { [math]::Round($_.Length / 1MB) } }
 Get-Item (Join-Path $root "target\dist\GEN-LARP-Setup-$Version.exe") | Select-Object FullName, @{n = "MB"; e = { [math]::Round($_.Length / 1MB) } }

@@ -1137,7 +1137,7 @@ impl App {
             d::text(p, pos2(r.left() + 64.0, r.center().y), Align2::LEFT_CENTER, &t(name), 17.0, Weight::Regular, d::white(enter));
         }
         // What this install is.
-        let info = Rect::from_min_size(pos2(left + w + 40.0, top), vec2((screen.right() - MARGIN - left - w - 40.0).max(200.0), 330.0));
+        let info = Rect::from_min_size(pos2(left + w + 40.0, top), vec2((screen.right() - MARGIN - left - w - 40.0).max(200.0), 400.0));
         d::glass(p, info, 16.0, behind, enter);
         let lines: Vec<(String, String)> = vec![
             ("GEN-LARP".into(), format!("v{}", env!("CARGO_PKG_VERSION"))),
@@ -1145,6 +1145,13 @@ impl App {
             (t("Game folder"), self.folder.as_ref().map_or_else(|| "—".into(), |f| f.display().to_string())),
             ("Files".into(), self.verify.as_ref().map_or_else(|| "…".into(), |v| v.report.clone())),
             ("Data".into(), self.paths.home.display().to_string()),
+            (
+                t("Credits"),
+                format!(
+                    "Arabic: Meerab team ({})  ·  FG Unlocker: dashdogy  ·  Based on VODKA (skuza), LarpCity / LARP, VIctory",
+                    crate::text::shape("فريق معراب")
+                ),
+            ),
         ];
         let mut y = info.top() + 22.0;
         for (k, v) in lines {
