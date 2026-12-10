@@ -10,7 +10,8 @@
 param(
     [string]$Version = "0.1.0",
     [string]$App = (Join-Path $PSScriptRoot "..\..\APP"),
-    [string]$VcRuntime = (Join-Path $PSScriptRoot "..\..\..\LARP\APP\bin"),
+    # Microsoft's redistributable C++ runtime, as installed in Windows.
+    [string]$VcRuntime = (Join-Path $env:SystemRoot "System32"),
     [switch]$SkipBuild
 )
 $ErrorActionPreference = "Stop"
