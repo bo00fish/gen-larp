@@ -297,6 +297,13 @@ fn asked() -> u32 {
 }
 
 /// The generator asked for, and the count asked for within what it offers.
+/// GEN-LARP: whether the layer's own frame generation (FSR's) presents the
+/// picture itself, at the size it is given.
+pub(crate) fn layer_presents() -> bool {
+    let target = wanted();
+    target.0 != Generator::Dlss && (target.1 != 0 || generated_each() != 0)
+}
+
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
     match OFFERED[generator.index()].get() {
@@ -1657,7 +1664,12 @@ fn streamline_frame(
                     let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
                     crate::barriers::record_textures(list, &read);
                     list.ResourceBarrier(&[transition(kept, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
-                    crate::planes::record(host, list, kept, window, format, &shown.texture, format, false);
+                    if size[0] > window[0] || size[1] > window[1] {
+                        // Shrunk to the monitor: the same area filter as the shown picture.
+                        crate::planes::record_scaled(host, list, kept, window, format, &shown.texture, format);
+                    } else {
+                        crate::planes::record(host, list, kept, window, format, &shown.texture, format, false);
+                    }
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
                 } else {

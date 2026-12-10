@@ -13,6 +13,7 @@ const RATE: u32 = 48_000;
 /// ear follows the square of the amplitude, roughly).
 const MUSIC_VOLUME: f32 = 0.30 * 0.30;
 
+
 #[derive(Clone, Copy)]
 pub enum Sound {
     /// Focus moved to the next tile or row.
@@ -27,6 +28,9 @@ pub enum Sound {
     Launch,
     /// Not possible.
     Deny,
+    /// The launcher's start: a low swell, then glass chimes as the light
+    /// crosses the logo.
+    Boot,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +109,15 @@ fn make(sound: Sound) -> Vec<f32> {
                 partial(&mut b, f, at, 0.055, 0.7);
             }
         }
+        Sound::Boot => {
+            b = len(3.6);
+            breath(&mut b, 0.09, 200.0, 3200.0, 1.0);
+            partial(&mut b, 110.0, 0.2, 0.05, 1.4);
+            partial(&mut b, 164.81, 0.35, 0.035, 1.3);
+            for (f, at, amp) in [(1318.5, 1.05, 0.05), (1975.5, 1.25, 0.04), (2637.0, 1.45, 0.03), (659.25, 1.4, 0.045)] {
+                partial(&mut b, f, at, amp, 0.9);
+            }
+        }
         Sound::Deny => {
             b = len(0.25);
             partial(&mut b, 330.0, 0.0, 0.12, 0.04);
@@ -114,7 +127,7 @@ fn make(sound: Sound) -> Vec<f32> {
     b
 }
 
-const ALL: [Sound; 6] = [Sound::Move, Sound::Tick, Sound::Select, Sound::Back, Sound::Launch, Sound::Deny];
+const ALL: [Sound; 7] = [Sound::Move, Sound::Tick, Sound::Select, Sound::Back, Sound::Launch, Sound::Deny, Sound::Boot];
 
 impl Audio {
     pub fn new(assets: &std::path::Path, muted: bool) -> Option<Audio> {

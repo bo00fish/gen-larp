@@ -189,8 +189,17 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     let native = || {
         window_of(std::process::id()).and_then(monitor_of).map(|[l, t, r, b]| format!("{}x{}", r - l, b - t))
     };
-    if let Some(size) = chosen.or_else(native) {
+    // Ultrawide (VI-Ultrawide, built into the engine) patches the game for
+    // the monitor's own size: the game is given that size too.
+    let ultrawide = opt(eng, "ultrawide", "off") == "on";
+    let size = if ultrawide { native().or(chosen) } else { chosen.or_else(native) };
+    if let Some(size) = size {
         c.env("LARP_RESOLUTION", size);
+    }
+    if ultrawide {
+        c.env("LARP_ULTRAWIDE", "1");
+    } else {
+        c.env_remove("LARP_ULTRAWIDE");
     }
     let set_or_remove = |c: &mut Command, key: &str, value: Option<&str>| {
         match value {
@@ -544,6 +553,10 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     let mut log = std::fs::File::create(&log_path).ok();
 
     let mut child = cmd.spawn().map_err(|e| format!("the engine did not start ({e})"))?;
+    // The engine puts the game's window in front when it hands over: the
+    // launcher, in front now, lets it (frame generation needs the focus).
+    // SAFETY: a plain call with the child's process id.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id()) };
     let lines = read_lines(&mut child);
     let started = Instant::now();
     let mut shown_at: Option<Instant> = None;
@@ -553,6 +566,13 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
         while let Ok(line) = lines.try_recv() {
             if let Some(f) = log.as_mut() {
                 let _ = writeln!(f, "{line}");
+            }
+            // The game's own preparation (its pipelines, made from the cache
+            // before its loading screen), shown here while the launcher covers it.
+            if shown_at.is_none()
+                && let Some((a, b, p)) = counted(&line, "load: pipelines")
+            {
+                out.progress("Preparing the game", Some(0.96 + p / 100.0 * 0.04), format!("{a} / {b}"));
             }
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -577,7 +597,9 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
         if shown_at.is_none() {
             // SAFETY: our event, polled without waiting.
             let presented = !event.is_null() && unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0;
-            let windowed = started.elapsed() > Duration::from_secs(12) && window_of(child.id()).is_some();
+            // The engine signals once its pipelines are made and the game shows
+            // its loading screen; this is only a safety net should it never say so.
+            let windowed = started.elapsed() > Duration::from_secs(240) && window_of(child.id()).is_some();
             if presented || windowed {
                 shown_at = Some(Instant::now());
                 show_window(req.window, false);
@@ -630,5 +652,6 @@ mod tests {
         assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm: shaders"), Some((120, 4000, 3.0)));
         assert_eq!(super::counted("warm: 55/100 (55%)", "warm:"), Some((55, 100, 55.0)));
         assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm:"), None);
+        assert_eq!(super::counted("load: pipelines 5000/112388 (4%)", "load: pipelines"), Some((5000, 112388, 4.0)));
     }
 }

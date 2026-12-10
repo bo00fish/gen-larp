@@ -1014,6 +1014,12 @@ pub fn holding_input() -> bool {
     make::holding_input()
 }
 
+/// GEN-LARP: whether the title's pipelines are made and it is let go
+/// (`make::player_ready`).
+pub fn player_ready() -> bool {
+    make::player_ready()
+}
+
 /// Holds the calling title thread until every queued pipeline is made
 /// (`make::wait_until_all_made`).
 pub fn wait_until_all_made() {

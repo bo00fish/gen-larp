@@ -67,6 +67,7 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("dsTriggers", "on"),
         ("trainer", "on"),
         ("hdrOutput", "off"),
+        ("ultrawide", "off"),
         ("shaderWarmup", "auto"),
         ("benchmarkOverlay", "off"),
         ("skipIntro", "on"),

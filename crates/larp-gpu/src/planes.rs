@@ -49,8 +49,36 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+// flags & 4: the scene drawn smaller than it is (a picture bigger than the
+// monitor, scaled to it): each pixel the exact area average of the texels
+// it covers (a box filter over its footprint), not a bilinear stretch.
+float4 area(Corner c, float2 step) {
+    uint tw, th;
+    plane.GetDimensions(tw, th);
+    float2 size = float2(tw, th);
+    float2 p0 = (c.uv - step * 0.5) * size;
+    float2 p1 = (c.uv + step * 0.5) * size;
+    int2 i0 = int2(floor(p0));
+    int2 i1 = min(int2(ceil(p1)) - 1, i0 + 5);
+    int2 last = int2(tw, th) - 1;
+    float4 sum = 0.0;
+    float weights = 0.0;
+    [loop] for (int y = i0.y; y <= i1.y; y++) {
+        float wy = min(p1.y, float(y + 1)) - max(p0.y, float(y));
+        if (wy <= 0.0) continue;
+        [loop] for (int x = i0.x; x <= i1.x; x++) {
+            float wx = min(p1.x, float(x + 1)) - max(p0.x, float(x));
+            if (wx <= 0.0) continue;
+            float w = wx * wy;
+            sum += plane.Load(int3(clamp(int2(x, y), int2(0, 0), last), 0)) * w;
+            weights += w;
+        }
+    }
+    return weights > 0.0 ? sum / weights : plane.SampleLevel(stretch, c.uv, 0);
+}
 float4 texel(Corner c) : SV_Target {
-    float4 col = plane.Sample(stretch, c.uv);
+    float2 step = float2(abs(ddx(c.uv.x)), abs(ddy(c.uv.y)));
+    float4 col = ((flags & 4u) != 0u) ? area(c, step) : plane.Sample(stretch, c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
         float alpha = saturate(col.a);
@@ -257,6 +285,38 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
+    draw(host, list, back, size, format, plane, viewed, blend, false)
+}
+
+/// GEN-LARP: the scene, bigger than `back`, drawn into all of it (not
+/// blended) with an exact area filter: the picture the title renders at its
+/// full size, scaled to the monitor by us rather than stretched by the
+/// system's compositor (which keeps a window bigger than its monitor out of
+/// independent flip, and so out of variable refresh: seen as stutter).
+pub(crate) fn record_scaled(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    scene: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+) -> bool {
+    draw(host, list, back, size, format, scene, viewed, false, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+    scaled: bool,
+) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
@@ -282,6 +342,7 @@ pub(crate) fn record(
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
         let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
+        let flags = if scaled { flags | 4 } else { flags };
         let constants = [crate::hdr::paper_white().to_bits(), flags];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);

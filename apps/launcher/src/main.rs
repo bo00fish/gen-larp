@@ -9,6 +9,7 @@ mod config;
 mod draw;
 mod fonts;
 mod game;
+mod intro;
 mod launch;
 mod pad;
 mod paths;

@@ -13949,7 +13949,13 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
-        if (p.width, p.height, p.format) != (width, height, format) {
+        // GEN-LARP: a picture bigger than the monitor is scaled to it here
+        // (an area filter), not stretched by the compositor, which keeps a
+        // window bigger than its monitor out of independent flip and
+        // variable refresh. Not while FSR's generation presents it itself.
+        let out @ [out_w, out_h] = if crate::dlssfg::layer_presents() { size } else { fit_monitor(p.hwnd, size) };
+        let scaled = out != size;
+        if (p.width, p.height, p.format) != (out_w, out_h, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             // Advance the target-view epoch strictly before `ResizeBuffers`
@@ -13959,10 +13965,11 @@ impl Host {
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, swap_chain_flags())
+                    .ResizeBuffers(BUFFERS, out_w, out_h, format, swap_chain_flags())
             };
             match resized {
                 Ok(()) => {
+                    let (width, height) = (out_w, out_h);
                     (p.width, p.height, p.format) = (width, height, format);
                     let was = SWAPCHAIN_SIZE.swap(
                         (u64::from(width) << 32) | u64::from(height),
@@ -13988,7 +13995,7 @@ impl Host {
                     self.log_video_memory("right after the swap chain's buffers were made again");
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, width, height, "swap chain: not resized");
+                    tracing::warn!(error = %e, out_w, out_h, "swap chain: not resized");
                     return None;
                 }
             }
@@ -13999,7 +14006,7 @@ impl Host {
         crate::dlss::nr_present(self, shown);
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
+        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, out, format, read_now) {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -14035,7 +14042,10 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let (mut read, mut unread) = crate::barriers::bracket(
+                shown,
+                if scaled { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE },
+            );
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
@@ -14047,20 +14057,33 @@ impl Host {
             let drawn = !over.is_empty();
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
-                list.ResourceBarrier(&[transition(&back, *state, next)]);
-                *state = next;
+                // Already there (the picture scaled into it as a render target).
+                if *state != next {
+                    list.ResourceBarrier(&[transition(&back, *state, next)]);
+                    *state = next;
+                }
             };
-            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-            list.CopyResource(&back, texture);
+            if scaled {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if !crate::planes::record_scaled(self, list, &back, out, format, texture, format) {
+                    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !ONCE.swap(true, Ordering::Relaxed) {
+                        tracing::warn!("present: the picture could not be scaled to the monitor (said once)");
+                    }
+                }
+            } else {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                list.CopyResource(&back, texture);
+            }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 for plane in &over {
-                    crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
+                    crate::planes::record(self, list, &back, out, format, &plane.0.texture, plane.1, true);
                 }
             }
             let capture = crate::capture::wanted(frame)
                 .then(|| {
-                    if drawn && !crate::capture::scene_only() {
+                    if scaled || (drawn && !crate::capture::scene_only()) {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         crate::capture::read_back(&self.device, list, &back)
                     } else {
@@ -14072,7 +14095,7 @@ impl Host {
             // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
             // transition directly `state -> PRESENT` below.
             let overlay = if crate::overlay::shown() {
-                crate::overlay::record_all(self, list, &back, format, width, height, &mut |next| {
+                crate::overlay::record_all(self, list, &back, format, out_w, out_h, &mut |next| {
                     if state != next {
                         to(&mut state, next);
                     }
@@ -14081,7 +14104,7 @@ impl Host {
                 None
             };
             #[cfg(feature = "diagnostics")]
-            let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
+            let probe = if slot.is_some() || scaled { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
@@ -14137,6 +14160,9 @@ impl Host {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        // GEN-LARP: made at the monitor's size when the picture is bigger
+        // (scaled in `present`), so the window stays in independent flip.
+        let [width, height] = if crate::dlssfg::layer_presents() { [width, height] } else { fit_monitor(hwnd, [width, height]) };
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
@@ -14324,11 +14350,106 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
     }
 }
 
+/// GEN-LARP: the title's windows, kept cloaked (DWM draws none of them)
+/// while the launcher covers the start, until [`signal_launcher_present`].
+static LAUNCHER_CLOAKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static LAUNCHER_HANDED_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, on)`, looked up once.
+fn set_cloak(hwnd: usize, on: bool) {
+    type SetAttribute = unsafe extern "system" fn(usize, u32, *const std::ffi::c_void, u32) -> i32;
+    static FN: std::sync::OnceLock<Option<SetAttribute>> = std::sync::OnceLock::new();
+    let f = FN.get_or_init(|| {
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        // SAFETY: a system DLL and a NUL-terminated name; it stays loaded.
+        unsafe {
+            let module = LoadLibraryW(w!("dwmapi.dll")).ok()?;
+            GetProcAddress(module, windows::core::s!("DwmSetWindowAttribute"))
+                .map(|p| std::mem::transmute::<unsafe extern "system" fn() -> isize, SetAttribute>(p))
+        }
+    });
+    if let Some(f) = f {
+        const DWMWA_CLOAK: u32 = 13;
+        let value: i32 = i32::from(on);
+        // SAFETY: a window of this process and a BOOL, as the call wants.
+        unsafe { f(hwnd, DWMWA_CLOAK, (&raw const value).cast(), 4) };
+    }
+}
+
+/// GEN-LARP: a top-level window of the title (or ours) made while the
+/// launcher covers the start: cloaked, so that no window of the game can show
+/// over the launcher (a borderless one larger than its monitor is topmost)
+/// before its pipelines are made and it shows its loading.
+pub fn launcher_cloak(hwnd: usize) {
+    if hwnd == 0 || std::env::var_os("FORGE_PRESENT_EVENT").is_none_or(|v| v.is_empty()) {
+        return;
+    }
+    let mut list = LAUNCHER_CLOAKED.lock().unwrap_or_else(|e| e.into_inner());
+    if LAUNCHER_HANDED_OVER.load(Ordering::Acquire) {
+        return;
+    }
+    set_cloak(hwnd, true);
+    list.push(hwnd);
+}
+
+/// Shows every window [`launcher_cloak`] hid, and puts the title's in front
+/// with the keyboard's focus: DLSS frame generation runs only in the focused
+/// window (seen 2026-12-10: unfocused after the launcher until a click, the
+/// title's frames alone were shown, at about 22 a second). The launcher let
+/// this process take the foreground (`AllowSetForegroundWindow`).
+///
+/// On a thread of its own: this is called while presenting, and putting a
+/// window in front waits for the thread that owns it, which may be waiting
+/// for this present (seen 2026-12-10: the title froze, its watchdog ended it).
+fn launcher_uncloak() {
+    let list: Vec<usize> = {
+        let mut list = LAUNCHER_CLOAKED.lock().unwrap_or_else(|e| e.into_inner());
+        LAUNCHER_HANDED_OVER.store(true, Ordering::Release);
+        list.drain(..).collect()
+    };
+    let backdrop = BACKDROP.load(Ordering::Acquire);
+    let spawned = std::thread::Builder::new().name("larp-launcher-handover".into()).spawn(move || {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GW_OWNER, GetWindow, HWND_TOP, IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
+            SetForegroundWindow, SetWindowPos,
+        };
+        for &hwnd in &list {
+            set_cloak(hwnd, false);
+        }
+        for hwnd in list {
+            let h = HWND(hwnd as *mut std::ffi::c_void);
+            // SAFETY: windows of this process; focus asked for the title's own
+            // visible, unowned window, never the backdrop. Asynchronous: no
+            // wait for the window's thread.
+            unsafe {
+                if hwnd != backdrop
+                    && IsWindowVisible(h).as_bool()
+                    && GetWindow(h, GW_OWNER).map_or(true, |o| o.0.is_null())
+                {
+                    let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+                    let focused = SetForegroundWindow(h).as_bool();
+                    tracing::info!(focused, "launcher: the title's window is shown and put in front");
+                }
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "launcher: no thread to show the title's window");
+    }
+}
+
 /// GEN-LARP: signals the launcher's named event (`FORGE_PRESENT_EVENT`) on the
-/// first frame shown, so it can hand over from its loading screen to the game.
+/// first frame shown once the title's pipelines are made and it is let go
+/// (its loading screen), so the launcher covers every preparation and hands
+/// over straight to the game's loading.
 fn signal_launcher_present() {
+    if !crate::pipeline::player_ready() {
+        return;
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        tracing::info!("launcher: the pipelines are made and the title shows its loading, the launcher hands over");
+        launcher_uncloak();
         let Ok(name) = std::env::var("FORGE_PRESENT_EVENT") else { return };
         if name.trim().is_empty() {
             return;
@@ -15217,6 +15338,40 @@ fn fit_aspect(mw: i32, mh: i32, sw: u32, sh: u32) -> (i32, i32, i32, i32) {
     (0, 0, mw, mh)
 }
 
+/// GEN-LARP: `size` fitted to the monitor of `hwnd` (its aspect kept) when it
+/// is bigger than the monitor, else `size`. `LARP_NO_DOWNSCALE=1`: always `size`.
+fn fit_monitor(hwnd: HWND, size: [u32; 2]) -> [u32; 2] {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    if *OFF.get_or_init(|| {
+        std::env::var("LARP_NO_DOWNSCALE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    }) || hwnd.0.is_null()
+    {
+        return size;
+    }
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let _dpi = PerMonitorDpiAwareness::enter();
+    let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: a window of this process; a sized MONITORINFO.
+    if !unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor) }.as_bool() {
+        return size;
+    }
+    let m = monitor.rcMonitor;
+    let (mw, mh) = (u32::try_from(m.right - m.left).unwrap_or(0), u32::try_from(m.bottom - m.top).unwrap_or(0));
+    fitted(size, [mw, mh])
+}
+
+/// `size` scaled down to fit within `monitor`, its aspect kept; `size` when
+/// it fits or the monitor is unknown.
+fn fitted(size: [u32; 2], monitor: [u32; 2]) -> [u32; 2] {
+    let ([w, h], [mw, mh]) = (size, monitor);
+    if mw == 0 || mh == 0 || w == 0 || h == 0 || (w <= mw && h <= mh) {
+        return size;
+    }
+    let s = (f64::from(mw) / f64::from(w)).min(f64::from(mh) / f64::from(h));
+    [((f64::from(w) * s).round() as u32).clamp(1, mw), ((f64::from(h) * s).round() as u32).clamp(1, mh)]
+}
+
 /// The backdrop window, once made.
 fn backdrop() -> Option<HWND> {
     let backdrop = BACKDROP.load(Ordering::Acquire);
@@ -15289,6 +15444,7 @@ fn ensure_backdrop() -> Option<HWND> {
             None,
         )
         .ok()?;
+        launcher_cloak(hwnd.0 as usize);
         BACKDROP.store(hwnd.0 as usize, Ordering::Release);
         Some(hwnd)
     }
@@ -16248,6 +16404,15 @@ mod borderless_tests {
         assert_eq!(fit_aspect(1366, 768, 1920, 1080), (0, 0, 1366, 768));
         // 16:10 on 16:9 (10% bars) is still pillarboxed.
         assert_eq!(fit_aspect(1920, 1080, 1680, 1050), (96, 0, 1728, 1080));
+    }
+
+    #[test]
+    fn a_picture_bigger_than_its_monitor_is_fitted_to_it() {
+        assert_eq!(super::fitted([2560, 1440], [1920, 1080]), [1920, 1080]);
+        assert_eq!(super::fitted([3840, 2160], [1920, 1080]), [1920, 1080]);
+        assert_eq!(super::fitted([3840, 2160], [1920, 1200]), [1920, 1080]);
+        assert_eq!(super::fitted([1920, 1080], [2560, 1440]), [1920, 1080]);
+        assert_eq!(super::fitted([1920, 1080], [0, 0]), [1920, 1080]);
     }
 
     #[test]

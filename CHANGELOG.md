@@ -1,5 +1,14 @@
 # Changelog
 
+## GEN-LARP 0.1.9 — Smooth start, smooth 2K/4K
+
+- **Straight into the game:** the launcher now does all the preparation behind its own screen (shader warm-up and every pipeline the game needs, with a progress bar), then fades straight into the game's loading screen. No black window and no "SHADERS" bar at the start.
+- **No stutter at 2K/4K on a smaller screen:** a resolution bigger than your monitor (2560x1440 or 4K on a 1080p screen) is still rendered at full size, then scaled to the monitor by the engine with an exact area filter. Windows shows it in independent flip with G-SYNC/FreeSync, instead of stretching an oversized window. `LARP_NO_DOWNSCALE=1` turns it off.
+- **Frame generation from the first frame:** the game window gets the focus when the launcher hands over.
+- **Ultrawide button:** Settings → Picture & Upscaling → Ultrawide turns on the built-in VI-Ultrawide by outcome for 21:9 and 32:9 monitors (off by default).
+- **New look:** a new start animation and the new glass logo in the launcher.
+- A trial port of VODKA 0.5.0 was left out of this release: it made frames uneven (stutter) in the city.
+
 ## GEN-LARP 0.1.8 — DLSS 5 and speed
 
 - **DLSS 5 (NVIDIA neural rendering):** choose Upscaler **dlss5** and add NVIDIA's `nvngx_dlssnr.dll` to the `dlss5` folder (see `dlss5\README.txt`; GEN-LARP does not ship it). The model runs on the finished picture before the HUD, with the game's own depth and motion. **F10 → Picture → DLSS 5 strength**: off, weak, medium, strong (default), max, changed live.

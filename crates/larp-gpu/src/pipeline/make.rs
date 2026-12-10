@@ -1007,6 +1007,17 @@ pub fn holding_input() -> bool {
     HOLD.load(Ordering::Relaxed)
 }
 
+/// GEN-LARP: set once the hold is over (every pipeline of the earlier runs
+/// is made and the title is at its loading screen): the launcher stays over
+/// the game until then ([`player_ready`]).
+static PLAYER_READY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the title has been held for its pipelines and let go: the moment
+/// the launcher hands over to the game.
+pub fn player_ready() -> bool {
+    PLAYER_READY.load(Ordering::Relaxed)
+}
+
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
 
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
@@ -1076,6 +1087,9 @@ fn progress() {
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Relaxed);
                     tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
+                    PLAYER_READY.store(true, Ordering::Relaxed);
+                    // For the launcher's progress (read from stdout).
+                    println!("load: pipelines {made}/{made} (100%)");
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
@@ -1089,6 +1103,9 @@ fn progress() {
             }
             if (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
                 shown = Some((made, of));
+                if hold && of > 0 {
+                    println!("load: pipelines {made}/{of} ({}%)", made * 100 / of);
+                }
                 crate::overlay::show_at_top(progress_panel(made, of));
             }
         }
@@ -1096,6 +1113,7 @@ fn progress() {
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
         HOLD.store(false, Ordering::Relaxed);
+        PLAYER_READY.store(true, Ordering::Relaxed);
     }
 }
 

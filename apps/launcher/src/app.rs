@@ -103,6 +103,8 @@ pub struct App {
     game_shown: Option<Instant>,
     started: Instant,
     last_pointer: Pos2,
+    /// The launcher's start (the logo), while it plays.
+    intro: Option<crate::intro::Intro>,
 }
 
 impl App {
@@ -112,9 +114,13 @@ impl App {
         let prefs: Prefs =
             std::fs::read_to_string(&paths.prefs).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         crate::text::set_arabic(prefs.arabic);
-        let mut audio = Audio::new(&paths.assets, prefs.muted);
-        if let Some(a) = audio.as_mut() {
-            a.music(Some(Track::Menu));
+        let audio = Audio::new(&paths.assets, prefs.muted);
+        // The start first (its own sound); the menu's music once it ends.
+        let intro = Some(crate::intro::Intro::new());
+        if let Some(a) = audio.as_ref()
+            && !a.muted
+        {
+            a.play(Sound::Boot);
         }
         let mut app = App {
             catalog: Catalog::load(),
@@ -152,6 +158,7 @@ impl App {
             logo: std::cell::OnceCell::new(),
             started: Instant::now(),
             last_pointer: Pos2::ZERO,
+            intro,
             paths,
         };
         if let Some(folder) = game::find_folder(&app.paths) {
@@ -651,6 +658,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        if self.intro.is_some() {
+            self.intro_frame(ui, &ctx);
+            return;
+        }
         // The pad is the game's while it runs, and while the launcher is not
         // the window in front: B there must never stop the game.
         let pad_moves = self.pad.poll();
@@ -689,6 +700,30 @@ impl eframe::App for App {
 // === Drawing ===
 
 impl App {
+    /// A frame of the start: the launcher's background drawn under it (so it
+    /// is there as the logo fades out), any key, click or button skipping it.
+    fn intro_frame(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let painter = ui.painter().clone();
+        let skip = !self.pad.poll().is_empty()
+            || !crate::pad::keys(ctx).is_empty()
+            || ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        if skip {
+            self.intro.as_mut().unwrap().skip();
+        }
+        // Under it: the launcher's background, as it will show.
+        self.background(&painter, screen, ctx);
+        let intro = self.intro.as_mut().unwrap();
+        intro.paint(ctx, &painter, screen);
+        if intro.finished() {
+            self.intro = None;
+            self.page_at = Instant::now();
+            if let Some(a) = self.audio.as_mut() {
+                a.music(Some(Track::Menu));
+            }
+        }
+    }
+
     fn behind(&self, screen: Rect) -> Option<(egui::TextureId, Rect, Rect)> {
         self.art.as_ref().map(|a| (a.blurred.id(), screen, d::cover_uv(a.blurred.resolution_vec2(), screen, 1.0)))
     }
@@ -1258,7 +1293,7 @@ impl App {
     fn paint_logo(&self, ctx: &egui::Context, p: &Painter, at: Pos2, alpha: f32) -> f32 {
         const SIZE: f32 = 36.0;
         let logo = self.logo.get_or_init(|| {
-            let img = image::load_from_memory(include_bytes!("../assets/logo-256.png")).map(|i| i.to_rgba8()).unwrap_or_default();
+            let img = image::load_from_memory(include_bytes!("../assets/logo-mark-256.png")).map(|i| i.to_rgba8()).unwrap_or_default();
             let size = [img.width() as usize, img.height() as usize];
             ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
         });

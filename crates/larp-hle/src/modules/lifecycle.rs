@@ -164,6 +164,11 @@ fn hook(hwnd: HWND) {
     if hwnd.is_null() {
         return;
     }
+    // GEN-LARP: hidden from the screen while the launcher covers the start.
+    // SAFETY: a window this thread just created.
+    if unsafe { wm::GetParent(hwnd) }.is_null() {
+        larp_gpu::launcher_cloak(hwnd as usize);
+    }
     // SAFETY: a window this thread just created. The title's procedure is
     // stored before ours can run.
     unsafe {

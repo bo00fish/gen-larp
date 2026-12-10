@@ -69,6 +69,12 @@ model on the finished, graded picture from **Veyra**. GEN-LARP's code is
 its own; NVIDIA's model file (`nvngx_dlssnr.dll`) is not shipped: each
 player adds it (`dlss5\README.txt`).
 
+Phase 4 (0.1.9): the launcher covers the start until the title's pipelines
+are made (the game's windows cloaked until then), the picture scaled to the
+monitor by an area filter when it is bigger, and a launcher toggle for the
+built-in VI-Ultrawide by **outcome** (MIT, from VODKA 0.4.13). GEN-LARP's
+own code.
+
 ## Shipped with GEN-LARP
 
 - **MFG Unlocker** 1.7.2 by **dashdogy** (`mfg\MFGUnlocker.dll`, MIT License):
