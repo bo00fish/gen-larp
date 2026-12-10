@@ -30,7 +30,8 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_title("GEN-LARP")
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([1100.0, 700.0]),
+            .with_min_inner_size([1100.0, 700.0])
+            .with_icon(icon()),
         centered: true,
         ..Default::default()
     };
@@ -38,4 +39,10 @@ fn main() {
         let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
         let _ = std::fs::write(dir.join("launcher-crash.txt"), format!("GEN-LARP could not open its window: {e}"));
     }
+}
+
+/// The window's and taskbar's icon: the GEN-LARP logo.
+fn icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/logo-256.png")).map(|i| i.to_rgba8()).unwrap_or_default();
+    egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }

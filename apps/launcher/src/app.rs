@@ -61,6 +61,8 @@ struct Progress {
 }
 
 pub struct App {
+    /// The GEN-LARP logo, made at the first frame.
+    logo: std::cell::OnceCell<TextureHandle>,
     paths: Arc<Paths>,
     catalog: Catalog,
     engine: Map,
@@ -147,6 +149,7 @@ impl App {
             pad: Pad::new(),
             window: 0,
             game_shown: None,
+            logo: std::cell::OnceCell::new(),
             started: Instant::now(),
             last_pointer: Pos2::ZERO,
             paths,
@@ -703,7 +706,8 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Painter, screen: Rect) {
         let y = screen.top() + 44.0;
         let x = screen.left() + MARGIN;
-        // The brand: GEN-LARP with its neon line.
+        // The brand: the logo, then GEN-LARP with its neon line.
+        let x = x + self.paint_logo(ui.ctx(), p, pos2(x, y), 1.0);
         let r = d::spaced(p, pos2(x, y), Align2::LEFT_CENTER, "GEN-LARP", 19.0, Weight::Semi, d::TEXT, 4.0);
         let line = Rect::from_min_size(pos2(r.left(), r.bottom() + 5.0), vec2(r.width(), 2.5));
         d::horizontal(p, line, d::PINK, d::CYAN);
@@ -1213,6 +1217,23 @@ impl App {
         d::text(p, pos2(bar.left(), bar.bottom() + 16.0), Align2::LEFT_TOP, &self.progress.detail, 14.0, Weight::Regular, d::fade(d::SUB, ui_a));
         let r = d::text(p, pos2(bar.right(), bar.bottom() + 26.0), Align2::RIGHT_CENTER, &crate::text::t("Cancel"), 14.0, Weight::Regular, d::fade(d::SUB, ui_a));
         d::button_glyph(p, pos2(r.left() - 22.0, r.center().y + 1.0), "B", d::fade(d::SUB, ui_a));
-        d::spaced(p, pos2(screen.left() + MARGIN, screen.top() + 44.0), Align2::LEFT_CENTER, "GEN-LARP", 19.0, Weight::Semi, d::white(ui_a), 4.0);
+        let x = screen.left() + MARGIN;
+        let x = x + self.paint_logo(p.ctx(), p, pos2(x, screen.top() + 44.0), ui_a);
+        d::spaced(p, pos2(x, screen.top() + 44.0), Align2::LEFT_CENTER, "GEN-LARP", 19.0, Weight::Semi, d::white(ui_a), 4.0);
+    }
+
+    /// The logo, 36 points high, its left edge at `at` and centred on it; the
+    /// width it takes with the gap after it.
+    fn paint_logo(&self, ctx: &egui::Context, p: &Painter, at: Pos2, alpha: f32) -> f32 {
+        const SIZE: f32 = 36.0;
+        let logo = self.logo.get_or_init(|| {
+            let img = image::load_from_memory(include_bytes!("../assets/logo-256.png")).map(|i| i.to_rgba8()).unwrap_or_default();
+            let size = [img.width() as usize, img.height() as usize];
+            ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        let r = Rect::from_center_size(pos2(at.x + SIZE / 2.0, at.y), vec2(SIZE, SIZE));
+        let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0) as u8);
+        p.image(logo.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        SIZE + 14.0
     }
 }

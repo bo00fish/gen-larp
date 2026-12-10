@@ -1,4 +1,6 @@
-# GEN-LARP
+<p align="center"><img src="apps/launcher/assets/logo-256.png" width="128" alt="GEN-LARP logo"></p>
+
+<h1 align="center">GEN-LARP</h1>
 
 GEN-LARP runs the Xbox Series version of the game natively on Windows: an
 engine (`gen-larp-engine.exe`) and its own launcher (`GEN-LARP.exe`) in one

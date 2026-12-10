@@ -21,6 +21,7 @@ PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+SetupIconFile=..\apps\launcher\assets\icon.ico
 UninstallDisplayIcon={app}\GEN-LARP.exe
 UninstallDisplayName={#AppName}
 OutputDir=..\target\dist
