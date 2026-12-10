@@ -339,6 +339,15 @@ fn warm(paths: &Paths, eng: &Map, force: bool, stop: &AtomicBool, out: &Out) -> 
 const ARABIC_FILES: [&str; 7] =
     ["winmm.dll", "dxgi.dll", "gtavi_ar_dict.bin", "gtavi_ar_font.cfx", ".meerab-gtavi.json", ".meerab-menyoo.json", ".genesis-ar-stamp.txt"];
 
+/// Meerab's Arabic installer (معراب - تثبيت تعريب GTA VI.exe): the one the player chose in
+/// the launcher (`arabicInstaller`), else the one found beside GEN-LARP or above it. It is
+/// Meerab's work, not GEN-LARP's (its licence forbids passing it on), so each player
+/// downloads it from Meerab and shows the launcher where it is, once.
+pub fn arabic_installer(paths: &Paths, eng: &Map) -> Option<PathBuf> {
+    let chosen = PathBuf::from(opt(eng, "arabicInstaller", ""));
+    [chosen, paths.arabic_installer.clone()].into_iter().find(|p| p.is_file())
+}
+
 fn apply_language(paths: &Paths, eng: &Map, stop: &AtomicBool, out: &Out) -> Result<(), String> {
     let bin = &paths.root;
     if opt(eng, "gameLanguage", "en") != "ar" {
@@ -361,9 +370,12 @@ fn apply_language(paths: &Paths, eng: &Map, stop: &AtomicBool, out: &Out) -> Res
     if ready {
         return Ok(());
     }
-    if !paths.arabic_installer.is_file() {
-        return Err(format!("the Arabic package is not at {}", paths.arabic_installer.display()));
-    }
+    // Without Meerab's installer the game plays in English (the launcher asks for it when
+    // Arabic is chosen); no error.
+    let Some(installer) = arabic_installer(paths, eng) else {
+        out.progress("Arabic installer not chosen", Some(0.06), "Playing in English: choose Meerab's installer in Settings");
+        return Ok(());
+    };
     out.progress("Applying Arabic", Some(0.08), format!("Font {font}, scale {scale}x"));
     let stage = paths.cache.join("arabic-stage");
     let stage_bin = stage.join("bin");
@@ -372,7 +384,7 @@ fn apply_language(paths: &Paths, eng: &Map, stop: &AtomicBool, out: &Out) -> Res
     if !marker.exists() {
         std::fs::copy(&paths.engine, &marker).map_err(|e| e.to_string())?;
     }
-    let mut child = Command::new(&paths.arabic_installer)
+    let mut child = Command::new(&installer)
         .args(["/quiet", "/install"])
         .arg(&stage)
         .args(["/font", &font, "/scale", &scale, "/menulang", "ar", "/openkey", "F7"])

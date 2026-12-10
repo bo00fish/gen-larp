@@ -212,6 +212,27 @@ impl App {
         }
     }
 
+    /// Arabic chosen without Meerab's installer: the player shows where they saved it
+    /// (معراب - تثبيت تعريب GTA VI.exe, downloaded from Meerab). Cancelled, the game stays
+    /// in English.
+    fn choose_arabic_installer(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose Meerab's Arabic installer (معراب - تثبيت تعريب GTA VI.exe)")
+            .add_filter("Meerab installer", &["exe"])
+            .pick_file();
+        match picked {
+            Some(exe) => {
+                self.engine.insert("arabicInstaller".to_owned(), exe.display().to_string());
+                self.toast(t("Arabic is ready: it is applied when you press Play"), d::GOOD);
+            }
+            None => {
+                self.engine.insert("gameLanguage".to_owned(), "en".to_owned());
+                self.toast(t("Arabic needs Meerab's installer: download it, then choose Arabic again"), d::CYAN);
+            }
+        }
+        self.mark_changed();
+    }
+
     fn ready(&self) -> bool {
         self.verify.as_ref().is_some_and(|v| v.ready) && self.launch.is_none()
     }
@@ -452,6 +473,9 @@ impl App {
         }
         if key == "gameLanguage" {
             self.row = self.row.min(self.rows().saturating_sub(1));
+            if config::opt(&self.engine, "gameLanguage", "en") == "ar" && launch::arabic_installer(&self.paths, &self.engine).is_none() {
+                self.choose_arabic_installer();
+            }
         }
         self.sound(Sound::Tick);
         self.mark_changed();
