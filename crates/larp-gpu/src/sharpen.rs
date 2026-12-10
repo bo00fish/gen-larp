@@ -570,11 +570,11 @@ pub fn status() -> String {
         return format!("{} failed: {why}.", mode().label());
     }
     match crate::dlss::upscaler() {
-        crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
+        crate::dlss::DLSS | crate::dlss::DLSS5 if LAST_DLSS.load(Relaxed) != 0 => {
             let space = if HDR.load(Relaxed) { "linear HDR" } else { "SDR" };
             format!("{} on DLSS's picture ({space}).", mode().label())
         }
-        crate::dlss::DLSS => format!("{} on DLSS's picture.", mode().label()),
+        crate::dlss::DLSS | crate::dlss::DLSS5 => format!("{} on DLSS's picture.", mode().label()),
         crate::dlss::FSR => "FSR's own sharpening (RCAS).".to_owned(),
         _ => "The title's own upscaler is not sharpened.".to_owned(),
     }

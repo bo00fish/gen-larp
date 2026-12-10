@@ -1,5 +1,5 @@
 //! Where GEN-LARP keeps its files: the engine beside the launcher, and the
-//! data, cache and history under `%LOCALAPPDATA%\GEN-LARP`.
+//! data, cache and history under `..\USERDATA` (beside the app folder).
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ pub struct Paths {
     pub engine: PathBuf,
     /// The launcher's own files: music, the game's file list.
     pub assets: PathBuf,
-    /// `%LOCALAPPDATA%\GEN-LARP`.
+    /// `..\USERDATA` beside the app (else the old `%LOCALAPPDATA%\GEN-LARP`).
     pub home: PathBuf,
     pub cache: PathBuf,
     pub data: PathBuf,
@@ -48,8 +48,17 @@ impl Paths {
             .unwrap_or_else(|| PathBuf::from("."));
         let launcher = root.join("launcher");
         let assets = if launcher.is_dir() { launcher } else { root.clone() };
+        // Data, saves and caches live beside the app (`..\USERDATA`), on the
+        // game's drive rather than a full C:; the old `%LOCALAPPDATA%\GEN-LARP`
+        // only while that new folder is not there (nothing is lost).
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| root.clone());
-        let home = local.join("GEN-LARP");
+        let old_home = local.join("GEN-LARP");
+        let new_home = root.parent().map_or_else(|| root.join("USERDATA"), |p| p.join("USERDATA"));
+        let home = match std::env::var_os("GEN_LARP_HOME") {
+            Some(h) if !h.is_empty() => PathBuf::from(h),
+            _ if new_home.is_dir() || !old_home.is_dir() => new_home,
+            _ => old_home,
+        };
         let data = home.join("data");
         let title = data.join("7952987A");
         Paths {

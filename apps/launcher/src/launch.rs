@@ -119,6 +119,7 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
         let _ = std::fs::create_dir_all(dir);
     }
     c.env("LARP_CACHE_DIR", &paths.cache).env("LARP_DATA_DIR", &paths.data);
+    c.env("LARP_BENCH_DIR", &paths.benchmarks);
     c.env_remove("LARP_FRAME_RATE").env_remove("LARP_RESOLUTION").env_remove("FORGE_RENDER_PARENT");
     // The resolution is given at the launch alone (the game makes its
     // window and buffers once): the launcher's choice, else the game's own.

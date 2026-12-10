@@ -914,7 +914,7 @@ fn show_bench(s: &State) {
         about: format!(
             "Closes the menu, counts down from three, then records every frame for {length} seconds while you play or stand still. Drive the same street each time to compare settings. The result shows on screen, here, and on the launcher's home screen."
         ),
-        file: "Results: %LOCALAPPDATA%\\GEN-LARP\\benchmarks".into(),
+        file: "Results: GEN-LARP\\USERDATA\\benchmarks".into(),
         note: s.menu.note.clone().map(|n| (n, Ink::Accent)),
         ..Details::default()
     };

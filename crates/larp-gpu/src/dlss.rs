@@ -280,7 +280,7 @@ pub(crate) fn on() -> bool {
 /// use the selected scale for samplers created during startup.
 pub(crate) fn render_ratio() -> Option<f32> {
     let selected = selection();
-    if upscaler_of(selected) != DLSS {
+    if !matches!(upscaler_of(selected), DLSS | DLSS5) {
         return None;
     }
     let measured = RENDER_RATIO.load(Relaxed);
@@ -543,7 +543,7 @@ pub fn rr_available() -> bool {
 
 /// Whether startup would use DLSS with the RR runtime available.
 pub fn rr_at_start() -> bool {
-    rr_available() && asked_upscaler() == DLSS
+    rr_available() && matches!(asked_upscaler(), DLSS | DLSS5)
 }
 
 pub(crate) fn evaluated_count() -> u64 {

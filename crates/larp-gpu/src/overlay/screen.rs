@@ -1456,7 +1456,7 @@ mod bench_sample {
                     ("31".into(), "ms".into(), "Longest frame".into()),
                     ("60".into(), "s".into(), "2026-12-10 03:10".into()),
                 ],
-                file: "Results: %LOCALAPPDATA%/GEN-LARP/benchmarks".into(),
+                file: "Results: GEN-LARP\\USERDATA\\benchmarks".into(),
                 ..Details::default()
             },
             hints: vec![("A".into(), "Select".into()), ("B".into(), "Close".into()), ("LB".into(), "RB  Tabs".into())],

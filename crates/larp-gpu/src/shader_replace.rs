@@ -252,9 +252,46 @@ const RETIRED: &[&str] = &[
     "b7a81f5b96f4ca93.mesh",
 ];
 
+/// GEN-LARP: VODKA's own hand-written stand-ins that LarpCity does not
+/// ship. They swap the game's G-buffer, terrain, foliage, hair and ped
+/// skinning shaders, its probe and temporal GI, its tiled lighting, clouds
+/// and depth of field for shortened versions: a flatter, darker picture with
+/// missing bounce light than the faithful translation LarpCity uses. Kept
+/// out like the retired ones unless `LARP_VODKA_SHADERS=1` asks for them.
+const VODKA_ONLY: &[&str] = &[
+    "0908c3a85098c08c.compute", // CS_CloudDensityField
+    "1d7b30217b395cd8.vertex",  // tiled lighting (zero-GS)
+    "23f70fe3863757dc.vertex",  // tiled lighting (zero-GS)
+    "25ebc92075b62822.vertex",  // tiled lighting (zero-GS)
+    "72c739b61097456d.vertex",  // tiled lighting (zero-GS)
+    "2d0cace65bc05bb2.pixel",   // PS_HairStrandVBuffer
+    "2dc364df5d3278b8.compute", // radiance probe GI sampling
+    "940c2635dc1312f4.compute", // radiance probe GI, translucent tiles
+    "34fb51b8a0312e82.compute", // temporal GI accumulation
+    "43e24028d4a1faef.pixel",   // PS_DeferredTextured (the main G-buffer)
+    "43fc2af1f70920f1.pixel",   // PS_DeferredTexturedStdNC (terrain)
+    "64ea0f3428db6a24.pixel",   // prop foliage G-buffer
+    "6539386abadf88c7.pixel",   // prop foliage skin G-buffer
+    "456f02b52910aabc.pixel",   // depth of field composite
+    "e732a8b4bea4c0dd.vertex",  // depth of field tile grid
+    "5bd95fdec765c0d6.mesh",    // ped skinning variant
+    "f841ad74ec6e7367.mesh",    // ped skinning variant
+    "a25ed0e3d4d521ba.compute", // fluid projection step
+    "b1317a69b11072be.compute", // radix sort
+    "eae3498e6553afa8.compute", // raster classification counts
+    "f0c91b4d2578f5bf.compute", // material masks
+];
+
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
 fn retired(name: &str) -> bool {
-    RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
+    let is = |list: &[&str]| list.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')));
+    is(RETIRED) || (!vodka_shaders() && is(VODKA_ONLY))
+}
+
+/// `LARP_VODKA_SHADERS=1`: VODKA's own stand-ins ([`VODKA_ONLY`]) are used.
+fn vodka_shaders() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_VODKA_SHADERS").is_ok_and(|v| v.trim() == "1"))
 }
 
 fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
@@ -270,7 +307,7 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     for path in paths {
         if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| retired(n)) {
-            tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
+            tracing::info!(file = %path.display(), "shader replacement {name} is retired or VODKA-only; the translation is used");
             continue;
         }
         match load(&path) {
@@ -890,6 +927,8 @@ mod tests {
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
         assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
+        assert!(retired("43e24028d4a1faef.pixel.dxil"));
+        assert!(retired("2dc364df5d3278b8.compute.views"));
     }
 
     #[test]
