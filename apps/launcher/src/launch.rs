@@ -301,6 +301,12 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// A visible top window of process `pid`.
+/// Whether `window` (0: not known yet) is the window in front.
+pub fn in_front(window: isize) -> bool {
+    // SAFETY: a plain query.
+    window == 0 || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize == window
+}
+
 pub fn window_of(pid: u32) -> Option<isize> {
     struct Find {
         pid: u32,

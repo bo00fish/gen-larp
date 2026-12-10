@@ -245,7 +245,7 @@ mod sampler {
     use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, mark_shown, prepare_corner};
+    use super::super::{Band, CornerOutput, Panel, Prepared, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
     use super::{BUSY, COPIED, Ordering, PRESENTS, TOGGLES, toggles};
 
@@ -386,9 +386,7 @@ mod sampler {
         work.changed = true;
         WAKE.notify_one();
         drop(work);
-        if new_session {
-            mark_shown(OverlayPlace::Corner);
-        }
+        let _ = new_session;
     }
 
     fn draw_panels() {
@@ -405,10 +403,13 @@ mod sampler {
                     panel = Some((session, figures.panel()));
                 }
                 let (made_for, panel) = panel.as_ref()?;
-                if *made_for != session {
+                if *made_for != session || session % 2 == 0 {
                     return None;
                 }
-                prepare_corner(panel, output?)
+                // Drawn with the menu's look (`super::super::screen`).
+                super::super::screen::show_corner(panel.clone());
+                let _ = output;
+                None::<Prepared>
             }));
             let ready = result.unwrap_or_else(|_| {
                 tracing::warn!("performance overlay: drawing panicked");

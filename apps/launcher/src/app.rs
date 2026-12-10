@@ -98,6 +98,8 @@ pub struct App {
     audio: Option<Audio>,
     pad: Pad,
     window: isize,
+    /// When the game showed its first picture, while it runs.
+    game_shown: Option<Instant>,
     started: Instant,
     last_pointer: Pos2,
 }
@@ -146,6 +148,7 @@ impl App {
             audio,
             pad: Pad::new(),
             window: 0,
+            game_shown: None,
             started: Instant::now(),
             last_pointer: Pos2::ZERO,
             paths,
@@ -585,6 +588,7 @@ impl App {
                         }
                     }
                     Event::Shown => {
+                        self.game_shown = Some(Instant::now());
                         if let Some(a) = self.audio.as_mut() {
                             a.music(None);
                         }
@@ -595,6 +599,7 @@ impl App {
         }
         if let Some((message, failed, close)) = done {
             self.launch = None;
+            self.game_shown = None;
             self.launch_at = None;
             if close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -622,7 +627,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
-        let moves: Vec<Nav> = self.pad.poll().into_iter().chain(pad::keys(&ctx)).collect();
+        // The pad is the game's while it runs, and while the launcher is not
+        // the window in front: B there must never stop the game.
+        let pad_moves = self.pad.poll();
+        let ours = self.game_shown.is_none() && launch::in_front(self.window);
+        let moves: Vec<Nav> = if ours { pad_moves } else { Vec::new() }.into_iter().chain(pad::keys(&ctx)).collect();
         for m in moves {
             self.nav(m, &ctx);
         }

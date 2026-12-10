@@ -131,6 +131,8 @@ pub(super) struct Menu {
     bench_len: usize,
     /// "Quit game" was chosen once: chosen again, the game ends.
     quit_armed: bool,
+    /// While a value shows live: the one before, for B to put back.
+    edit_from: Option<Pick>,
 }
 
 impl Default for Menu {
@@ -150,6 +152,7 @@ impl Default for Menu {
             note: None,
             bench_len: 1,
             quit_armed: false,
+            edit_from: None,
         }
     }
 }
@@ -336,6 +339,7 @@ fn close(s: &mut State) {
     s.menu.note = None;
     s.menu.swallow = true;
     s.menu.quit_armed = false;
+    s.menu.edit_from = None;
     overlay::screen::hide_menu();
 }
 
@@ -559,15 +563,30 @@ fn act_on(s: &mut State, act: u32) {
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
         let n = s.opts[o].def.choices.len() + 1;
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
+        let tried = if act & (UP | LEFT) != 0 {
+            Some((e + n - 1) % n)
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
+            Some((e + 1) % n)
+        } else {
+            None
+        };
+        if let Some(next) = tried {
+            s.menu.edit = Some(next);
+            // Shown at once where it can be: the game behind the side
+            // panel shows what the value does.
+            if live(s, o) {
+                s.menu.edit_from.get_or_insert(s.opts[o].wanted);
+                change(s, o, pick(next));
+            }
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
+            s.menu.edit_from = None;
             change(s, o, pick(e));
         } else if act & BACK != 0 {
             s.menu.edit = None;
+            if let Some(from) = s.menu.edit_from.take() {
+                change(s, o, from);
+            }
         }
         return;
     }
@@ -595,6 +614,12 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     scroll(s);
+}
+
+/// Whether a change of option `o` shows at once (a live preview).
+fn live(s: &State, o: usize) -> bool {
+    let opt = &s.opts[o];
+    opt.env.is_none() && !opt.def.at_launch() && matches!(opt.when(s.live), When::Now | When::Reset)
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -724,7 +749,7 @@ fn hints(s: &State) -> Vec<(String, String)> {
     if s.menu.rebind.is_some() {
         vec![h("Esc", "Cancel"), h("Del", "Clear")]
     } else if s.menu.edit.is_some() {
-        vec![h("‹ ›", "Choose"), h("A", "Set"), h("B", "Cancel")]
+        vec![h("‹ ›", "Try"), h("A", "Keep"), h("B", "Undo")]
     } else {
         vec![h("A", "Select"), h("B", "Close"), h("LB", "RB  Tabs")]
     }
@@ -1052,7 +1077,11 @@ fn show(s: &State) {
         } else {
             let when = o.when(s.live);
             let now = matches!(when, When::Now | When::Reset);
-            details.effect = Some((file::when(when), if now { Ink::Good } else { Ink::Warn }));
+            details.effect = Some(match (s.menu.edit.is_some(), now) {
+                (true, true) => ("Live: the game shows it now. A keeps it, B puts back the last value".to_owned(), Ink::Good),
+                (true, false) => (format!("{}: A sets it", file::when(when)), Ink::Warn),
+                _ => (file::when(when), if now { Ink::Good } else { Ink::Warn }),
+            });
             details.state = if o.wanted != o.running && !now {
                 format!("This run: {}.", o.text(o.running))
             } else {
