@@ -220,14 +220,9 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
         c.env("LARP_FSR_PATH", &fsr);
     }
     let mfg = paths.root.join("mfg").join("MFGUnlocker.dll");
-    // (only with frame generation on: off, the unlocker has nothing to do, and its
-    // banner and hooks stay out of the game)
-    let fg_on = std::fs::read_to_string(&paths.settings_ini).is_ok_and(|t| {
-        t.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| {
-            k.trim() == "frame_generation" && !matches!(v.trim(), "off" | "default" | "0" | "")
-        })
-    });
-    if mfg.is_file() && fg_on && opt(eng, "fgUnlocker", "on") == "on" {
+    // Loaded whenever the FG Unlocker option is on, frame generation on or off at the
+    // start: frame generation can be turned on later in F10, and 3x/4x need it loaded.
+    if mfg.is_file() && opt(eng, "fgUnlocker", "on") == "on" {
         c.env("LARP_MFG_UNLOCKER", &mfg);
         quiet_unlocker(&paths.root.join("RTX40MFG-UI.ini"));
     }

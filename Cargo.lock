@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "gen-larp-launcher"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ar-reshaper",
  "eframe",
