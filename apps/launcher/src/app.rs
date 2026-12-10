@@ -287,7 +287,7 @@ impl App {
             ("Quality preset", preset),
             ("Console profile", e("console", "auto")),
             ("FG Unlocker", e("fgUnlocker", "on")),
-            ("CPU cores", e("cores", "fast")),
+            ("CPU cores", e("cores", "free")),
             ("Recording threads", e("recording_threads", "8")),
             ("Streaming budget", e("stream_budget", "default")),
             ("Button prompts", e("buttonPrompts", "auto")),

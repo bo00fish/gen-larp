@@ -24,8 +24,16 @@ const OFF: u8 = 0;
 const REPORT: u8 = 1;
 const LIVE: u8 = 2;
 
-/// A call below this weight (steps and 64 KiB units of bytes) is not split.
+/// A call below this weight (steps and 64 KiB units of bytes) is not split
+/// (`LARP_SEND_AS_PREPARED_MIN` overrides it).
 const MIN_WEIGHT: u64 = 256;
+
+fn min_weight() -> u64 {
+    static MIN: OnceLock<u64> = OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::env::var("LARP_SEND_AS_PREPARED_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(MIN_WEIGHT)
+    })
+}
 
 /// Boundaries looked at and found not closed, at most, in one call.
 const MAX_TRIES: usize = 4;
@@ -44,7 +52,7 @@ fn mode() -> u8 {
             tracing::info!(
                 mode = name(m),
                 parts = parts(),
-                min_weight = MIN_WEIGHT,
+                min_weight = min_weight(),
                 "send as prepared: {}",
                 if m == REPORT {
                     "groups planned and timed, behaviour unchanged"
@@ -307,7 +315,7 @@ fn plan(lists: &[This]) -> Plan {
 fn cut_bounds(sums: &[Summary], groups: usize) -> Vec<usize> {
     let n = sums.len();
     let total: u64 = sums.iter().map(|s| s.weight).sum();
-    if total < MIN_WEIGHT {
+    if total < min_weight() {
         add(SMALL, 1);
         return vec![0, n];
     }

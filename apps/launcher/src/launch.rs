@@ -198,7 +198,7 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
             None => c.env_remove(key),
         };
     };
-    let cores = opt(eng, "cores", "fast");
+    let cores = opt(eng, "cores", "free");
     set_or_remove(&mut c, "LARP_CORES", (cores != "default").then_some(cores.as_str()));
     let workers = opt(eng, "recording_threads", "8");
     set_or_remove(&mut c, "LARP_SUBRENDER_WORKERS", (workers != "default").then_some(workers.as_str()));

@@ -59,7 +59,7 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("gameLanguage", if arabic_installed { "ar" } else { "en" }),
         ("arabicFont", "default"),
         ("arabicScale", "1.00"),
-        ("cores", "fast"),
+        ("cores", "free"),
         ("recording_threads", "8"),
         ("stream_budget", "default"),
         ("cardBudget", "default"),
@@ -94,6 +94,14 @@ pub fn load_engine(paths: &Paths) -> Map {
             state.insert(key.to_owned(), v.clone());
         }
     }
+    // 0.1.7: "free" measured about 25% more real FPS than "fast" (an i5-13400F),
+    // so a "fast" saved by an earlier preset moves to "free" once.
+    if state.get("coresMoved").is_none_or(|v| v != "1") {
+        if state.get("cores").is_some_and(|v| v == "fast") {
+            state.insert("cores".into(), "free".into());
+        }
+        state.insert("coresMoved".into(), "1".into());
+    }
     state
 }
 
@@ -102,7 +110,7 @@ pub fn save_engine(paths: &Paths, engine: &Map) -> std::io::Result<()> {
     let options = format!(
         "; GEN-LARP launch options: written by the GEN-LARP launcher.\n\nconsole = {}\ncores = {}\nrecording_threads = {}\nstream_budget = {}\n",
         opt(engine, "console", "auto"),
-        opt(engine, "cores", "fast"),
+        opt(engine, "cores", "free"),
         opt(engine, "recording_threads", "8"),
         opt(engine, "stream_budget", "default"),
     );
