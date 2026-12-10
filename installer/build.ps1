@@ -20,7 +20,7 @@ $stage = Join-Path $root "target\dist\GEN-LARP"
 
 if (-not $SkipBuild) {
     Push-Location $root
-    cargo build --release -p larp -p gen-larp-launcher
+    cargo build --release -p larp -p gen-larp-launcher -p larp-dlssnr-fwd
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     Pop-Location
 }
@@ -59,6 +59,15 @@ if (Test-Path $mfg) {
 foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
     Copy-Item (Join-Path $VcRuntime $f) $stage
 }
+
+# DLSS 5: GEN-LARP's forwarder and the README only. NVIDIA's model
+# (nvngx_dlssnr.dll) and other people's add-ons are never shipped.
+$dlss5 = Join-Path $stage "dlss5"
+New-Item -ItemType Directory -Force $dlss5 | Out-Null
+Copy-Item (Join-Path $root "target\release\larp_dlssnr_fwd.dll") (Join-Path $dlss5 "nvngx.dll_gen-larp-dlssnr.dll")
+Copy-Item (Join-Path $PSScriptRoot "dlss5-README.txt") (Join-Path $dlss5 "README.txt")
+$forbidden = Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -ieq "nvngx_dlssnr.dll" -or $_.Extension -ieq ".addon64" -or $_.Name -ieq "tune.txt" }
+if ($forbidden) { throw "not to be shipped: $($forbidden.FullName -join ', ')" }
 
 # GPL-3.0: the licence and the credits travel with the binaries.
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "LICENSE")

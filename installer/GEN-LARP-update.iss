@@ -45,6 +45,8 @@ Source: "{#Stage}\gen-larp-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\mfg\*"; DestDir: "{app}\mfg"; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\dlss5\nvngx.dll_gen-larp-dlssnr.dll"; DestDir: "{app}\dlss5"; Flags: ignoreversion
+Source: "{#Stage}\dlss5\README.txt"; DestDir: "{app}\dlss5"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\GEN-LARP.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

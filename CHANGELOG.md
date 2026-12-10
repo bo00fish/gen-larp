@@ -1,5 +1,11 @@
 # Changelog
 
+## GEN-LARP 0.1.8 — DLSS 5 and speed
+
+- **DLSS 5 (NVIDIA neural rendering):** choose Upscaler **dlss5** and add NVIDIA's `nvngx_dlssnr.dll` to the `dlss5` folder (see `dlss5\README.txt`; GEN-LARP does not ship it). The model runs on the finished picture before the HUD, with the game's own depth and motion. **F10 → Picture → DLSS 5 strength**: off, weak, medium, strong (default), max, changed live.
+- **Faster:** VODKA 0.4.14's City CPU Pack (multi-threaded texture detile, libdeflate, libopus, pager backoff, Intel zeroing patch); from LarpCity: the title's fence wait sleeps on WaitOnAddress, lock-free buffer bounds, joined memory placeholders. Measured on the same save and spot: GEN-LARP 21.6 FPS vs VODKA 0.4.15 17.6 FPS (i5-13400F + RTX 4070).
+- The README names Genesis; NOTICE credits OptiScaler-DLSSNR, RenoDX, Veyra, VODKA and LarpCity for this release.
+
 ## GEN-LARP 0.1.0
 
 The first GEN-LARP release: its own launcher and installer, the F10 menu in

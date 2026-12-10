@@ -54,7 +54,20 @@ detile, libdeflate decompression (`crates/larp-deflate`, libdeflate 1.27 by
 Eric Biggers, MIT, `third-party/libdeflate-1.27/COPYING`), libopus
 (`crates/larp-opus`, Opus 1.5.2, BSD-3-Clause,
 `third-party/opus-1.5.2/COPYING`) and a constant-time XMA code table. All
-CPU cores by default (thread placement `free`).
+CPU cores by default (thread placement `free`). Also from LarpCity: the
+title's fence wait on WaitOnAddress (#4477), lock-free buffer object bounds
+(e81f3a05, #1537) and joined memory placeholders (6e5e6785, #2392).
+
+Phase 4 (0.1.8), DLSS 5: NVIDIA's neural rendering model, run by the engine
+on the finished picture before the HUD (`crates/larp-gpu/src/dlss.rs`,
+module `nr`). How the model is started and called (the NGX snippet entry
+points, the parameters, and a forwarder library whose name contains
+`nvngx.dll`, here `crates/larp-dlssnr-fwd`) follows **OptiScaler-DLSSNR**
+by **Dagherbou** (GPL-3.0). The idea of compositing the model's change by
+light and colour comes from **RenoDX** by **clshortfuse**, and running the
+model on the finished, graded picture from **Veyra**. GEN-LARP's code is
+its own; NVIDIA's model file (`nvngx_dlssnr.dll`) is not shipped: each
+player adds it (`dlss5\README.txt`).
 
 ## Shipped with GEN-LARP
 

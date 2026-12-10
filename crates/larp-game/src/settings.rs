@@ -338,7 +338,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "NVIDIA DLSS, DLSS 5 (loads runtime\\dlss5 swapper DLLs if present, else 310.9 Transformer), AMD FSR, or Off.",
+        about: "NVIDIA DLSS, DLSS 5 (DLSS plus NVIDIA's neural rendering; needs nvngx_dlssnr.dll in the dlss5 folder, see its README, and a restart), AMD FSR, or Off.",
         target: Target::Upscaler,
         choices: &[c("off", 0.0), c("dlss", 1.0), c("dlss5", 3.0), c("fsr", 2.0)],
         when: When::Reset,
