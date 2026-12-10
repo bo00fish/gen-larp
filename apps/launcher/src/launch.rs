@@ -120,7 +120,12 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     }
     c.env("LARP_CACHE_DIR", &paths.cache).env("LARP_DATA_DIR", &paths.data);
     c.env_remove("LARP_FRAME_RATE").env_remove("LARP_RESOLUTION").env_remove("FORGE_RENDER_PARENT");
-    c.env("LARP_FULLSCREEN", if opt(eng, "fullscreen", "on") == "off" { "0" } else { "1" });
+    // The resolution is given at the launch alone (the game makes its
+    // window and buffers once): the launcher's choice, else the game's own.
+    let larp = crate::config::load_larp(paths);
+    if let Some(size) = larp.get("resolution").filter(|v| v.as_str() != "default") {
+        c.env("LARP_RESOLUTION", size);
+    }
     let set_or_remove = |c: &mut Command, key: &str, value: Option<&str>| {
         match value {
             Some(v) => c.env(key, v),
@@ -149,7 +154,7 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
         c.env("LARP_FSR_PATH", &fsr);
     }
     let mfg = paths.root.join("mfg").join("MFGUnlocker.dll");
-    if mfg.is_file() {
+    if mfg.is_file() && opt(eng, "fgUnlocker", "on") == "on" {
         c.env("LARP_MFG_UNLOCKER", &mfg);
     }
     let shaders = paths.root.join("shader-replace");

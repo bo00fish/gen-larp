@@ -132,7 +132,7 @@ pub(super) struct Menu {
     /// "Quit game" was chosen once: chosen again, the game ends.
     quit_armed: bool,
     /// While a value shows live: the one before, for B to put back.
-    edit_from: Option<Pick>,
+    edit_from: Option<(usize, Pick)>,
 }
 
 impl Default for Menu {
@@ -339,7 +339,10 @@ fn close(s: &mut State) {
     s.menu.note = None;
     s.menu.swallow = true;
     s.menu.quit_armed = false;
-    s.menu.edit_from = None;
+    // A value being tried, not kept: the one before goes back.
+    if let Some((o, from)) = s.menu.edit_from.take() {
+        change(s, o, from);
+    }
     overlay::screen::hide_menu();
 }
 
@@ -575,7 +578,7 @@ fn act_on(s: &mut State, act: u32) {
             // Shown at once where it can be: the game behind the side
             // panel shows what the value does.
             if live(s, o) {
-                s.menu.edit_from.get_or_insert(s.opts[o].wanted);
+                s.menu.edit_from.get_or_insert((o, s.opts[o].wanted));
                 change(s, o, pick(next));
             }
         } else if act & CONFIRM != 0 {
@@ -584,7 +587,7 @@ fn act_on(s: &mut State, act: u32) {
             change(s, o, pick(e));
         } else if act & BACK != 0 {
             s.menu.edit = None;
-            if let Some(from) = s.menu.edit_from.take() {
+            if let Some((_, from)) = s.menu.edit_from.take() {
                 change(s, o, from);
             }
         }
@@ -783,27 +786,28 @@ enum GameRow {
     Quit,
 }
 
-fn game_rows(s: &State) -> Vec<GameRow> {
+fn game_rows() -> Vec<GameRow> {
+    // What the launcher started this run with, set there alone (the
+    // options of the other tabs are not repeated here).
     let mut rows = vec![GameRow::Resume];
-    let running = |key: &str| s.opts.iter().find(|o| o.def.key == key).map(|o| (o.def.label, o.text(o.running), o.def.at_launch()));
-    for key in ["resolution", "display_mode", "upscaler", "upscaler_mode", "frame_generation", "frame_generator", "frame_rate", "hdr", "ray_reconstruction"] {
-        if let Some((label, value, locked)) = running(key) {
-            rows.push(GameRow::Info(label.to_owned(), value, locked));
-        }
-    }
     if let Ok(run) = std::env::var("GEN_LARP_RUN") {
         for part in run.split('|') {
             if let Some((k, v)) = part.split_once('=') {
-                rows.push(GameRow::Info(k.trim().to_owned(), v.trim().to_owned(), false));
+                let (k, v) = (k.trim(), v.trim());
+                if matches!(k, "Fullscreen" | "FG Unlocker") {
+                    continue;
+                }
+                rows.push(GameRow::Info(k.to_owned(), v.to_owned(), false));
             }
         }
     }
+    rows.push(GameRow::Info("FG Unlocker".to_owned(), larp_gpu::streamline::mfg_unlocker_status().to_owned(), false));
     rows.push(GameRow::Quit);
     rows
 }
 
 fn show_game(s: &State) {
-    let rows = game_rows(s);
+    let rows = game_rows();
     let at = s.menu.cursor[GAME_PAGE].min(rows.len() - 1);
     let items = rows
         .iter()
@@ -834,23 +838,25 @@ fn show_game(s: &State) {
         },
         GameRow::Info(k, v, locked) => Details {
             title: k.clone(),
-            about: format!("This run plays with {k} = {v}."),
+            about: if k == "FG Unlocker" {
+                "Lets DLSS frame generation make 3x and 4x on RTX 40 cards: choose them with Frame Generation on the Picture tab. Turned on or off in the GEN-LARP launcher (Picture & Upscaling), before the game starts.".to_owned()
+            } else {
+                format!("This run plays with {k}: {v}.")
+            },
             effect: Some(if *locked {
                 ("Locked while the game runs: change it in the GEN-LARP launcher before you start the game".into(), Ink::Warn)
-            } else if s.opts.iter().any(|o| o.def.label == k.as_str()) {
-                ("Change it on its tab of this menu".into(), Ink::Good)
             } else {
-                ("Set in the GEN-LARP launcher".into(), Ink::Dim)
+                ("Set in the GEN-LARP launcher before the game starts".into(), Ink::Dim)
             }),
             ..Details::default()
         },
     };
     let details = Details { note: s.menu.note.clone().map(|n| (n, Ink::Accent)), ..details };
-    overlay::screen::show_menu(screen(s, "Game".into(), "What this run plays with, and leaving it.".into(), items, at, details));
+    overlay::screen::show_menu(screen(s, "Game".into(), "What the launcher started this run with, and leaving it.".into(), items, at, details));
 }
 
 fn act_on_game(s: &mut State, act: u32) {
-    let rows = game_rows(s);
+    let rows = game_rows();
     let at = s.menu.cursor[GAME_PAGE].min(rows.len() - 1);
     let armed = std::mem::take(&mut s.menu.quit_armed);
     s.menu.note = None;

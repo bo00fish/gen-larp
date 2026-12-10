@@ -59,8 +59,6 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("gameLanguage", if arabic_installed { "ar" } else { "en" }),
         ("arabicFont", "default"),
         ("arabicScale", "1.00"),
-        ("fullscreen", "on"),
-        ("frame_rate", "60"),
         ("cores", "fast"),
         ("recording_threads", "8"),
         ("stream_budget", "default"),
@@ -69,13 +67,13 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("dsTriggers", "on"),
         ("trainer", "on"),
         ("hdrOutput", "off"),
-        ("exitButton", "off"),
         ("shaderWarmup", "auto"),
         ("benchmarkOverlay", "off"),
         ("skipIntro", "on"),
         ("dred", "off"),
         ("afterGameExit", "close"),
         ("forgeFullscreen", "off"),
+        ("fgUnlocker", "on"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -90,7 +88,7 @@ pub fn load_engine(paths: &Paths) -> Map {
         }
     }
     let options = parse_ini(&paths.options_ini);
-    for key in ["console", "fullscreen", "frame_rate", "cores", "recording_threads", "stream_budget"] {
+    for key in ["console", "cores", "recording_threads", "stream_budget"] {
         if let Some(v) = options.get(key) {
             state.insert(key.to_owned(), v.clone());
         }
@@ -101,10 +99,8 @@ pub fn load_engine(paths: &Paths) -> Map {
 pub fn save_engine(paths: &Paths, engine: &Map) -> std::io::Result<()> {
     write_atomic(&paths.launcher_state, &serde_json::to_string(engine).unwrap_or_default())?;
     let options = format!(
-        "; GEN-LARP launch options: written by the GEN-LARP launcher.\n\nconsole = {}\nresolution = default\nfullscreen = {}\nframe_rate = {}\ncores = {}\nrecording_threads = {}\nstream_budget = {}\n",
+        "; GEN-LARP launch options: written by the GEN-LARP launcher.\n\nconsole = {}\ncores = {}\nrecording_threads = {}\nstream_budget = {}\n",
         opt(engine, "console", "auto"),
-        opt(engine, "fullscreen", "on"),
-        opt(engine, "frame_rate", "60"),
         opt(engine, "cores", "fast"),
         opt(engine, "recording_threads", "8"),
         opt(engine, "stream_budget", "default"),
@@ -227,7 +223,7 @@ pub struct Setting {
 pub struct Catalog {
     pub categories: Vec<Category>,
     pub settings: Vec<Setting>,
-    /// low, mid and high, in that order.
+    /// low, mid, high and ultra, in that order.
     pub presets: Vec<(String, Preset)>,
 }
 
@@ -271,7 +267,7 @@ impl Catalog {
                 .collect(),
         }));
         let mut presets: Vec<(String, Preset)> = raw.presets.into_iter().collect();
-        let order = |k: &str| ["low", "mid", "high"].iter().position(|o| *o == k).unwrap_or(9);
+        let order = |k: &str| ["low", "mid", "high", "ultra"].iter().position(|o| *o == k).unwrap_or(9);
         presets.sort_by_key(|(k, _)| order(k));
         Catalog { categories: raw.categories, settings, presets }
     }
@@ -314,18 +310,12 @@ impl Setting {
         match self.source {
             Source::Engine => {
                 engine.insert(self.key.clone(), next.clone());
-                if self.key == "frame_rate" {
-                    larp.insert("frame_rate".to_owned(), next.clone());
-                }
             }
             Source::Larp => {
                 if next == "default" {
                     larp.remove(&self.key);
                 } else {
                     larp.insert(self.key.clone(), next.clone());
-                }
-                if self.key == "frame_rate" && next != "default" {
-                    engine.insert("frame_rate".to_owned(), next.clone());
                 }
             }
         }
@@ -342,7 +332,7 @@ mod tests {
         let c = Catalog::load();
         assert_eq!(c.categories.len(), 6);
         assert!(c.settings.len() > 100);
-        assert_eq!(c.presets.len(), 3);
+        assert_eq!(c.presets.len(), 4);
         assert!(c.settings.iter().all(|s| !s.values.is_empty()), "every setting has values");
     }
 }

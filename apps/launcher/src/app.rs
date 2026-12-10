@@ -239,7 +239,7 @@ impl App {
         self.rewarming = rewarm_only;
         self.progress = Progress { stage: t("Starting"), percent: Some(0.02), detail: String::new() };
         self.launch_at = Some(Instant::now());
-        if !rewarm_only && opt(&self.engine, "fullscreen", "on") == "on" {
+        if !rewarm_only && config::opt(&self.larp, "display_mode", "borderless") != "windowed" {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
         let summary = self.run_summary();
@@ -264,7 +264,7 @@ impl App {
         [
             ("Quality preset", preset),
             ("Console profile", e("console", "auto")),
-            ("Fullscreen", e("fullscreen", "on")),
+            ("FG Unlocker", e("fgUnlocker", "on")),
             ("CPU cores", e("cores", "fast")),
             ("Recording threads", e("recording_threads", "8")),
             ("Streaming budget", e("stream_budget", "default")),
