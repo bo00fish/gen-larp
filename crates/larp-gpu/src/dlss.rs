@@ -1661,6 +1661,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             if let Some((src, strength, mode)) = sharpen_src {
                 crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
             }
+            // DLSS 5: NVIDIA's neural rendering model on DLSS's picture.
+            nr::record(list, state, out, depth, vectors, render, scale, depth_inverted, reset, hdr);
             // GEN-LARP: the cinematic grade (Genesis), after sharpening.
             crate::cinematic::record_on_output(list, state, out);
             // The frame's depth, motion vectors and camera, for the frame
@@ -1759,6 +1761,7 @@ mod nr {
     type Evaluate = unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) -> i32;
     type Release = unsafe extern "C" fn(*mut c_void) -> i32;
 
+    #[allow(dead_code)]
     pub(super) struct Nr {
         pub(super) create: Create,
         pub(super) evaluate: Evaluate,
@@ -1876,4 +1879,387 @@ mod nr {
             tracing::warn!(result = format_args!("{:#x}", result as u32), "DLSS 5 neural rendering: NVIDIA's model refused the feature");
         }
     }
+
+    // ---- Milestone 2: the model on every frame. ----
+
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::core::Interface;
+
+    /// How much of the model's picture is kept: `LARP_DLSSNR_STRENGTH`, 0 to 1
+    /// (1 default; 0 leaves DLSS's picture as it was).
+    fn strength() -> f32 {
+        static S: OnceLock<f32> = OnceLock::new();
+        *S.get_or_init(|| {
+            std::env::var("LARP_DLSSNR_STRENGTH").ok().and_then(|v| v.trim().parse::<f32>().ok()).map_or(1.0, |v| v.clamp(0.0, 1.0))
+        })
+    }
+
+    /// The HDR value shown as paper white, mapped to the middle of the
+    /// model's range: `LARP_DLSSNR_WHITE` (1 default).
+    fn white() -> f32 {
+        static W: OnceLock<f32> = OnceLock::new();
+        *W.get_or_init(|| {
+            std::env::var("LARP_DLSSNR_WHITE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(1.0)
+        })
+    }
+
+    const CONSTANTS: u32 = 8;
+    const RING: u32 = 64;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Consts {
+        width: u32,
+        height: u32,
+        hdr: u32,
+        white: f32,
+        strength: f32,
+        _pad: [u32; 3],
+    }
+
+    /// Encode: the picture (`u0`) into the model's range, a normal picture
+    /// in sRGB (`u1`). HDR goes through a luminance Reinhard curve, which is
+    /// exactly undone by the resolve. Resolve: the model's picture (`u1`)
+    /// back to the picture's range, blended into it (`u0`) by strength.
+    const SHADER: &str = r#"
+cbuffer P : register(b0) { uint width; uint height; uint hdr; float white; float strength; uint p0; uint p1; uint p2; };
+RWTexture2D<float4> pic : register(u0);
+RWTexture2D<float4> work : register(u1);
+static const float3 W = float3(0.2126, 0.7152, 0.0722);
+float3 toGamma(float3 x) {
+    x = saturate(x);
+    float3 lo = x * 12.92;
+    float3 hi = 1.055 * pow(max(x, 1e-6), 1.0 / 2.4) - 0.055;
+    return (x <= 0.0031308) ? lo : hi;
+}
+float3 fromGamma(float3 y) {
+    y = saturate(y);
+    float3 lo = y / 12.92;
+    float3 hi = pow((y + 0.055) / 1.055, 2.4);
+    return (y <= 0.04045) ? lo : hi;
+}
+[numthreads(8, 8, 1)]
+void encode(uint3 t : SV_DispatchThreadID) {
+    if (t.x >= width || t.y >= height) return;
+    float3 c = max(pic[t.xy].rgb, 0.0);
+    float3 s;
+    if (hdr != 0) {
+        float3 x = c / white;
+        s = toGamma(x / (1.0 + dot(x, W)));
+    } else {
+        s = saturate(c);
+    }
+    work[t.xy] = float4(s, 1.0);
+}
+[numthreads(8, 8, 1)]
+void resolve(uint3 t : SV_DispatchThreadID) {
+    if (t.x >= width || t.y >= height) return;
+    float4 c = pic[t.xy];
+    float3 m = saturate(work[t.xy].rgb);
+    float3 x;
+    if (hdr != 0) {
+        float3 s = fromGamma(m);
+        float ls = min(dot(s, W), 0.985);
+        x = s / (1.0 - ls) * white;
+    } else {
+        x = m;
+    }
+    float3 r = lerp(c.rgb, x, strength);
+    pic[t.xy] = float4(any(isnan(r)) ? c.rgb : r, c.a);
+}
+"#;
+
+    struct Pass {
+        heap: ID3D12DescriptorHeap,
+        cpu: usize,
+        gpu: u64,
+        step: u32,
+        next: std::sync::atomic::AtomicU32,
+        root: ID3D12RootSignature,
+        encode: ID3D12PipelineState,
+        resolve: ID3D12PipelineState,
+    }
+    // SAFETY: D3D12 objects are free-threaded.
+    unsafe impl Send for Pass {}
+    // SAFETY: as above.
+    unsafe impl Sync for Pass {}
+
+    fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
+        static PASS: OnceLock<Option<Pass>> = OnceLock::new();
+        PASS.get_or_init(|| match make_pass(device) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!(error = %e, "DLSS 5 neural rendering: the colour passes were not made");
+                None
+            }
+        })
+        .as_ref()
+    }
+
+    fn make_pass(device: &ID3D12Device) -> windows::core::Result<Pass> {
+        use windows::core::s;
+        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        let range = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            NumDescriptors: 2,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let params = [
+            crate::host::root_param_constants(0, CONSTANTS),
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+        ];
+        let desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: 0,
+            pStaticSamplers: std::ptr::null(),
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        };
+        let encode = crate::host::compile(SHADER, s!("encode"), s!("cs_5_1"))?;
+        let resolve = crate::host::compile(SHADER, s!("resolve"), s!("cs_5_1"))?;
+        // SAFETY: valid descriptions and compiled code.
+        unsafe {
+            let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
+            let blob = blob.ok_or_else(windows::core::Error::empty)?;
+            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
+            let pso = |code: &[u8]| -> windows::core::Result<ID3D12PipelineState> {
+                device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                })
+            };
+            let encode = pso(&encode)?;
+            let resolve = pso(&resolve)?;
+            let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: RING * 2,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            Ok(Pass {
+                cpu: heap.GetCPUDescriptorHandleForHeapStart().ptr,
+                gpu: heap.GetGPUDescriptorHandleForHeapStart().ptr,
+                step: device.GetDescriptorHandleIncrementSize(kind),
+                heap,
+                next: std::sync::atomic::AtomicU32::new(0),
+                root,
+                encode,
+                resolve,
+            })
+        }
+    }
+
+    /// The model's input and output pictures (the output's size, 16-bit
+    /// float). Older ones are never freed while the card may use them: a
+    /// size change leaks them (rare).
+    struct Surfaces {
+        size: [u32; 2],
+        input: ID3D12Resource,
+        output: ID3D12Resource,
+    }
+    static SURFACES: std::sync::Mutex<Option<Surfaces>> = std::sync::Mutex::new(None);
+
+    fn texture(device: &ID3D12Device, size: [u32; 2], state: D3D12_RESOURCE_STATES) -> windows::core::Result<ID3D12Resource> {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment: 0,
+            Width: u64::from(size[0]),
+            Height: size[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        };
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let mut out: Option<ID3D12Resource> = None;
+        // SAFETY: valid descriptions and an out pointer.
+        unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut out)? };
+        out.ok_or_else(windows::core::Error::empty)
+    }
+
+    fn surfaces(device: &ID3D12Device, size: [u32; 2]) -> Option<(ID3D12Resource, ID3D12Resource)> {
+        let mut held = SURFACES.lock().unwrap_or_else(|e| e.into_inner());
+        if held.as_ref().is_none_or(|s| s.size != size) {
+            let made = texture(device, size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+                .and_then(|i| Ok((i, texture(device, size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)?)));
+            match made {
+                Ok((input, output)) => {
+                    if let Some(old) = held.take() {
+                        std::mem::forget(old);
+                    }
+                    *held = Some(Surfaces { size, input, output });
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "DLSS 5 neural rendering: its pictures were not made");
+                    return None;
+                }
+            }
+        }
+        held.as_ref().map(|s| (s.input.clone(), s.output.clone()))
+    }
+
+    fn uav_wait(list: &ID3D12GraphicsCommandList, r: &ID3D12Resource) {
+        let b = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(Some(r.clone())) }),
+            },
+        };
+        // SAFETY: an open list and a live resource; the reference is dropped below.
+        unsafe { list.ResourceBarrier(std::slice::from_ref(&b)) };
+        // SAFETY: the union member written above.
+        unsafe { drop(std::mem::ManuallyDrop::into_inner(std::mem::ManuallyDrop::into_inner(b.Anonymous.UAV).pResource)) };
+    }
+
+    fn transition(list: &ID3D12GraphicsCommandList, r: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES) {
+        let b = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                    pResource: std::mem::ManuallyDrop::new(Some(r.clone())),
+                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                    StateBefore: from,
+                    StateAfter: to,
+                }),
+            },
+        };
+        // SAFETY: an open list and a live resource; the reference is dropped below.
+        unsafe { list.ResourceBarrier(std::slice::from_ref(&b)) };
+        // SAFETY: the union member written above.
+        unsafe { drop(std::mem::ManuallyDrop::into_inner(std::mem::ManuallyDrop::into_inner(b.Anonymous.Transition).pResource)) };
+    }
+
+    fn dispatch(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, p: &Pass, pso: &ID3D12PipelineState, pic: &ID3D12Resource, pic_format: DXGI_FORMAT, work: &ID3D12Resource, c: &Consts) {
+        let slot = (p.next.fetch_add(1, Relaxed) % RING) as usize * 2;
+        let step = p.step as usize;
+        let uav = |format| D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+        };
+        // SAFETY: live device, list and resources; slots of the pass's own heap.
+        unsafe {
+            device.CreateUnorderedAccessView(pic, None, Some(&uav(pic_format)), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: p.cpu + slot * step });
+            device.CreateUnorderedAccessView(work, None, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: p.cpu + (slot + 1) * step });
+            list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+            list.SetComputeRootSignature(&p.root);
+            list.SetPipelineState(pso);
+            list.SetComputeRoot32BitConstants(0, CONSTANTS, std::ptr::from_ref(c).cast(), 0);
+            list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: p.gpu + (slot * step) as u64 });
+            list.Dispatch(c.width.div_ceil(8), c.height.div_ceil(8), 1);
+        }
+    }
+
+    /// Runs the model on DLSS's picture `out` (in unordered access), with
+    /// the frame's `depth` and motion `vectors` (render size): encode, the
+    /// model, resolve back into `out`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record(
+        list: &crate::host::HostList,
+        state: &mut crate::draw::State,
+        out: *mut c_void,
+        depth: *mut c_void,
+        vectors: *mut c_void,
+        render: [u32; 2],
+        scale: [f32; 2],
+        depth_inverted: bool,
+        reset: bool,
+        hdr: bool,
+    ) {
+        let Some(nr) = NR.get() else { return };
+        let feature = FEATURE.load(Relaxed);
+        if feature <= 1 {
+            return;
+        }
+        // SAFETY: the host texture of the title's output, alive through this call.
+        let Some(pic) = (unsafe { ID3D12Resource::from_raw_borrowed(&out) }) else { return };
+        let Some(host) = crate::host::host() else { return };
+        // SAFETY: a live resource.
+        let desc = unsafe { pic.GetDesc() };
+        let size = [desc.Width as u32, desc.Height];
+        let Some(p) = pass(&host.device) else { return };
+        let Some((input, output)) = surfaces(&host.device, size) else { return };
+        let l = &list.list;
+        crate::cardzones::own(list, "layer: DLSS 5 neural rendering");
+        let c = Consts { width: size[0], height: size[1], hdr: u32::from(hdr), white: white(), strength: strength(), _pad: [0; 3] };
+        uav_wait(l, pic);
+        dispatch(&host.device, l, p, &p.encode, pic, desc.Format, &input, &c);
+        uav_wait(l, &input);
+        transition(l, &input, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        let result = {
+            let _held = super::lock();
+            let m = &nr.caps;
+            m.set_pointer(c"DLSSNR.Color", input.as_raw());
+            m.set_pointer(c"DLSSNR.Depth", depth);
+            m.set_pointer(c"DLSSNR.MVec", vectors);
+            m.set_pointer(c"DLSSNR.Output", output.as_raw());
+            m.set_u32(c"DLSSNR.Enabled", 1);
+            m.set_u32(c"DLSSNR.Width", size[0]);
+            m.set_u32(c"DLSSNR.Height", size[1]);
+            m.set_u32(c"DLSSNR.DepthInverted", u32::from(depth_inverted));
+            m.set_u32(c"DLSSNR.Reset", u32::from(reset));
+            for (name, v) in [
+                (c"DLSSNR.ColorSubrectBaseX", 0),
+                (c"DLSSNR.ColorSubrectBaseY", 0),
+                (c"DLSSNR.ColorSubrectWidth", size[0]),
+                (c"DLSSNR.ColorSubrectHeight", size[1]),
+                (c"DLSSNR.OutputSubrectBaseX", 0),
+                (c"DLSSNR.OutputSubrectBaseY", 0),
+                (c"DLSSNR.OutputSubrectWidth", size[0]),
+                (c"DLSSNR.OutputSubrectHeight", size[1]),
+                (c"DLSSNR.DepthSubrectBaseX", 0),
+                (c"DLSSNR.DepthSubrectBaseY", 0),
+                (c"DLSSNR.DepthSubrectWidth", render[0]),
+                (c"DLSSNR.DepthSubrectHeight", render[1]),
+                (c"DLSSNR.MVecSubrectBaseX", 0),
+                (c"DLSSNR.MVecSubrectBaseY", 0),
+                (c"DLSSNR.MVecSubrectWidth", render[0]),
+                (c"DLSSNR.MVecSubrectHeight", render[1]),
+            ] {
+                m.set_u32(name, v);
+            }
+            m.set_f32(c"DLSSNR.MVecScaleX", if scale[0] == 0.0 { 1.0 } else { scale[0] });
+            m.set_f32(c"DLSSNR.MVecScaleY", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+            m.set_f32(c"DLSSNR.Intensity", 1.0);
+            m.set_u32(c"DLSSNR.Style", 0);
+            // SAFETY: an open host list, the live feature and the core's map.
+            unsafe { (nr.evaluate)(l.as_raw(), feature as *const c_void, m.params.cast()) }
+        };
+        transition(l, &input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        uav_wait(l, &output);
+        list.keep(&input);
+        list.keep(&output);
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static FAILS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if result == 1 {
+            dispatch(&host.device, l, p, &p.resolve, pic, desc.Format, &output, &c);
+            let n = RUNS.fetch_add(1, Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() && n >= 256 {
+                tracing::info!(runs = n, failed = FAILS.load(Relaxed), strength = c.strength, white = c.white, hdr, "DLSS 5 neural rendering: the model ran on the frame");
+            }
+        } else {
+            let n = FAILS.fetch_add(1, Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() {
+                tracing::warn!(result = format_args!("{:#x}", result as u32), failed = n, "DLSS 5 neural rendering: NVIDIA's model refused the frame; DLSS's picture kept");
+            }
+        }
+        state.after_foreign(list);
+    }
+
 }
