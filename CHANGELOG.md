@@ -1,5 +1,9 @@
 # Changelog
 
+## GEN-LARP 0.1.10 — DLSS 5 fix
+
+- **DLSS 5 works with every upscaler and console profile:** it used to load only when Upscaler was set to dlss5, so with DLSS or DLAA the F10 DLSS 5 strength did nothing. Now the model loads whenever `nvngx_dlssnr.dll` is in the `dlss5` folder, on Series S and Series X, and **F10 > Picture > DLSS 5 strength** turns it on and off (off leaves it idle).
+
 ## GEN-LARP 0.1.9 — Smooth start, smooth 2K/4K
 
 - **Straight into the game:** the launcher now does all the preparation behind its own screen (shader warm-up and every pipeline the game needs, with a progress bar), then fades straight into the game's loading screen. No black window and no "SHADERS" bar at the start.
