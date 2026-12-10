@@ -1,18 +1,11 @@
-name: Feature request
-description: An idea or improvement for VODKA.
-labels: ["enhancement"]
+name: Idea
+description: An idea or improvement for GEN-LARP.
+labels: [enhancement]
 body:
   - type: textarea
     id: idea
     attributes:
-      label: What would you like?
-      description: What it should do, and why it would help you.
+      label: The idea
+      description: What should GEN-LARP do, and why.
     validations:
       required: true
-  - type: textarea
-    id: links
-    attributes:
-      label: Links
-      description: Another build, mod or LarpCity PR that already does it, if any.
-    validations:
-      required: false

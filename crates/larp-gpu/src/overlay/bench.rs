@@ -144,7 +144,7 @@ pub(crate) fn frame() {
                 let fps = n / elapsed.as_secs_f32().max(0.001);
                 let left = length.saturating_sub(elapsed).as_secs() + 1;
                 let progress = elapsed.as_secs_f32() / length.as_secs_f32();
-                let dot = if second % 2 == 0 { Ink::Bad } else { Ink::Pink };
+                let dot = if second.is_multiple_of(2) { Ink::Bad } else { Ink::Pink };
                 drop(guard);
                 screen::show_toast(Toast {
                     title: format!("Benchmark  {fps:.0} FPS"),

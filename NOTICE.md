@@ -10,16 +10,15 @@ distributed under GPL-3.0-or-later (see `LICENSE`).
   (`crates/`, `apps/`, `shaders/`) as imported in the first commit.
 - **LarpCity / LARP**, GPL-3.0-or-later: the project VODKA is a fork of.
 - **VIctory / VIctory-NVIDIA**, GPL-3.0-or-later: the project LARP is a fork of.
-- **Genesis Engine** (this project's earlier engine): the classic launcher
-  (source kept in `launcher/`; no longer shipped, replaced by the Rust
-  launcher), the launcher's first-frame signal, and the features added in
-  later phases.
+- **Genesis Engine** (this project's earlier engine): the launcher's
+  first-frame signal and the features added in later phases (its classic
+  launcher was replaced by the Rust launcher and is no longer in the tree).
 
 ## GEN-LARP's own changes
 
 Every change since the first commit is GEN-LARP's own work; see `git log`.
 Phase 1: the GEN-LARP name and `gen-larp-engine.exe`, its own data folder
-(`%LOCALAPPDATA%\GEN-LARP`), the launcher from Genesis (`GEN-LARP.exe`), and
+(now `USERDATA` in the install folder), the launcher from Genesis (`GEN-LARP.exe`), and
 the first-frame signal to the launcher (`FORGE_PRESENT_EVENT`).
 
 Phase 2: GEN-LARP's own launcher, written in Rust (`apps/launcher`, built as
@@ -37,3 +36,11 @@ its options, with a Game tab (what this run plays with, resume, quit), an
 in-game benchmark (`overlay/bench.rs`) whose result the launcher shows, a
 hint at the start on how to open the menu and quit, and menu sounds made in
 code (`crates/larp-hle/src/settings/sound.rs`).
+
+Phase 3: the merged shader set (LarpCity's translation for lighting, global
+illumination and the G-buffer, VODKA's replacements for the rest; launcher
+option Shader Set), ray-tracing compaction copies kept in a slab of their own
+instead of dropped, DLSS 5 treated as DLSS, the NVIDIA shader heap profile set
+by the launcher, profiles that leave the untested options at the game's
+values, the minimalist performance and shader pills, and the installer
+(`installer/`, Inno Setup).

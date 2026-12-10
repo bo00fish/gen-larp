@@ -39,7 +39,7 @@ foreach ($dir in "dlss", "fsr", "streamline", "D3D12", "shader-replace", "licens
 }
 New-Item -ItemType Directory -Force (Join-Path $stage "launcher") | Out-Null
 foreach ($f in "game-files.tsv", "menu-music.mp3", "shader-music.mp3") {
-    Copy-Item (Join-Path $App "launcher\$f") (Join-Path $stage "launcher\$f")
+    Copy-Item (Join-Path $root "apps\launcher\assets\$f") (Join-Path $stage "launcher\$f")
 }
 foreach ($f in "SDL3.dll", "controls.example.ini") {
     $from = Join-Path $App $f

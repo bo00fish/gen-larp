@@ -1,5 +1,13 @@
 # Changelog
 
+## GEN-LARP 0.1.0
+
+The first GEN-LARP release: its own launcher and installer, the F10 menu in
+the launcher's look with a live preview, the in-game benchmark, the merged
+shader set, the ray-tracing and DLSS 5 fixes, and the performance pill. See
+`NOTICE.md` (phases 1 to 3) and `git log` for the details. The entries below
+are VODKA's, the base GEN-LARP was built on.
+
 ## 0.4.13 — Ultrawide, CPU in the Overlay
 
 - **Ultrawide support (#35):** new **Ultrawide** toggle in the Graphics page. With it on, the game renders at your monitor's own resolution (21:9 such as 3440x1440, 32:9 such as 5120x1440, or any other shape) with the HUD, menus and loading art laid out for it. This is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) v0.1.9 by **outcome**, built into `vodka.exe`; thanks to outcome for it. Options (fixed resolution, FOV, HUD size) are in `ultrawide\uw-options.ini`. Off by default.
