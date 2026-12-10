@@ -216,6 +216,7 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     let mfg = paths.root.join("mfg").join("MFGUnlocker.dll");
     if mfg.is_file() && opt(eng, "fgUnlocker", "on") == "on" {
         c.env("LARP_MFG_UNLOCKER", &mfg);
+        quiet_unlocker(&paths.root.join("RTX40MFG-UI.ini"));
     }
     let shaders = paths.root.join("shader-replace");
     if shaders.is_dir() {
@@ -223,6 +224,40 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     }
     c.env("GENESIS_REPORT", paths.study.join("game_scarlett_master-run.md"));
     c
+}
+
+/// The MFG Unlocker's own overlay stays hidden: its first-start menu, its
+/// pinned frame-rate and latency readouts (GEN-LARP's F9 pill shows both
+/// frame rates) and its notes when a key changes a setting. Its menu key
+/// still opens it. Other lines of its file are kept.
+fn quiet_unlocker(ini: &Path) {
+    const SET: [(&str, &str, &str); 4] = [
+        ("Overlay", "FirstLaunchMenuShown", "1"),
+        ("Overlay", "PinnedFps", "0"),
+        ("Overlay", "PinnedLatency", "0"),
+        ("Keybinds", "ShowNote", "0"),
+    ];
+    let text = std::fs::read_to_string(ini).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    for (section, key, value) in SET {
+        let head = format!("[{section}]");
+        let start = match lines.iter().position(|l| l.trim().eq_ignore_ascii_case(&head)) {
+            Some(i) => i,
+            None => {
+                lines.push(head);
+                lines.len() - 1
+            }
+        };
+        let end = lines[start + 1..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |i| start + 1 + i);
+        let line = format!("{key}={value}");
+        match lines[start + 1..end].iter().position(|l| l.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(key))) {
+            Some(i) => lines[start + 1 + i] = line,
+            None => lines.insert(end, line),
+        }
+    }
+    let _ = std::fs::write(ini, lines.join("
+") + "
+");
 }
 
 /// Lines of the child's output and error, to `on_line`, until both close.
@@ -395,6 +430,24 @@ pub fn window_of(pid: u32) -> Option<isize> {
     (!find.found.is_null()).then_some(find.found as isize)
 }
 
+/// The screen the launcher is on (its whole area: left, top, right,
+/// bottom), so the game opens on that screen too.
+fn monitor_of(window: isize) -> Option<[i32; 4]> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    if window == 0 {
+        return None;
+    }
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: our own window; `info` sized above.
+    let ok = unsafe { GetMonitorInfoW(MonitorFromWindow(window as HWND, MONITOR_DEFAULTTONEAREST), &mut info) } != 0;
+    let r = info.rcMonitor;
+    ok.then_some([r.left, r.top, r.right, r.bottom])
+}
+
+/// Shows the launcher again, or fades it out over the game's first frame
+/// (kept on top while it fades, so the game is revealed beneath it) and
+/// hides it.
 pub fn show_window(window: isize, show: bool) {
     if window == 0 {
         return;
@@ -402,12 +455,26 @@ pub fn show_window(window: isize, show: bool) {
     let hwnd = window as HWND;
     // SAFETY: our own window's handle.
     unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if show {
+            if ex & WS_EX_LAYERED as isize != 0 {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
             ShowWindow(hwnd, SW_SHOW);
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
         } else {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            const STEPS: u32 = 24;
+            for i in (0..STEPS).rev() {
+                let t = i as f32 / STEPS as f32;
+                SetLayeredWindowAttributes(hwnd, 0, (255.0 * t * t * (3.0 - 2.0 * t)) as u8, LWA_ALPHA);
+                std::thread::sleep(Duration::from_millis(16));
+            }
             ShowWindow(hwnd, SW_HIDE);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
         }
     }
 }
@@ -437,6 +504,9 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     let summary: Vec<&str> = req.summary.split('|').filter(|l| !l.starts_with("Console profile")).collect();
     cmd.env("GEN_LARP_RUN", format!("Console profile={console}|{}", summary.join("|")));
     cmd.env("FORGE_PRESENT_EVENT", &event_name);
+    if let Some([l, t, r, b]) = monitor_of(req.window) {
+        cmd.env("GEN_LARP_SCREEN", format!("{l},{t},{r},{b}"));
+    }
 
     let log_path = paths.logs.join("play.log");
     if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 0) {

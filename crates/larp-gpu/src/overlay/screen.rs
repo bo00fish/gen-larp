@@ -560,9 +560,9 @@ fn paint(fonts: &mut Fonts, width: u32, height: u32, menu: Option<&Screen>, toas
     let k = (height as f32 / 1080.0).min(width as f32 / 1920.0).max(0.4);
     if let Some(menu) = menu {
         if anim.panel > 0.0 {
-            paint_preview(&mut pm, fonts, k, menu, anim.panel);
+            paint_preview(&mut pm, fonts, k * MENU_SCALE, menu, anim.panel);
         } else {
-            paint_menu(&mut pm, fonts, k, menu, anim.row);
+            paint_menu(&mut pm, fonts, k * MENU_SCALE, menu, anim.row);
         }
     }
     if let Some(toast) = toast {
@@ -574,6 +574,10 @@ fn paint(fonts: &mut Fonts, width: u32, height: u32, menu: Option<&Screen>, toas
 /// The menu's veil: darkest behind the list, the game showing through on
 /// the right, darker at the top and bottom, a faint pink glow low on the
 /// left and cyan high on the right. Premultiplied RGBA.
+/// The F10 menu's size against the launcher's 1080-high layout: a compact
+/// sheet at the bottom, the game in view above it.
+const MENU_SCALE: f32 = 0.82;
+
 fn veil(width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as f32, height as f32);
     let night = [0.02f32, 0.015, 0.06];
@@ -587,7 +591,7 @@ fn veil(width: u32, height: u32) -> Vec<u8> {
     for y in 0..height as usize {
         let fy = y as f32 / h;
         // Clear at the top (the game shows), dark under the sheet.
-        let sheet = ((fy - 0.20) / 0.16).clamp(0.0, 1.0);
+        let sheet = ((fy - 0.28) / 0.14).clamp(0.0, 1.0);
         let sheet = sheet * sheet * (3.0 - 2.0 * sheet);
         for x in 0..width as usize {
             let fx = x as f32 / w;
@@ -1169,6 +1173,10 @@ fn paint_perf_pill(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Pa
         parts.push(Part { label: "FPS", value: fps, unit: "", warn });
         if let Some(ms) = head.spans.iter().rev().find(|s| s.text.ends_with(" ms")) {
             parts.push(Part { label: "", value: ms.text.trim_end_matches(" ms").to_owned(), unit: "ms", warn: false });
+        }
+        // With frame generation, the frames shown: "(141)" in the panel's head.
+        if let Some(fg) = head.spans.iter().find(|s| s.text.starts_with('(') && s.text.ends_with(')')) {
+            parts.push(Part { label: "FG", value: fg.text.trim_matches(['(', ')']).to_owned(), unit: "", warn: false });
         }
     }
     if let Some((v, _)) = line("1% low") {

@@ -2243,6 +2243,22 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
+            // GEN-LARP: a structure larger on the host than the title's range is built in a
+            // slab range of its own ([`Lease`], as a rehydrate's, with the layer's scratch)
+            // instead of refused: the title's instances name it by its address, mapped to the
+            // slab's. Refused, it was missing from ray-traced reflections, shadows and light.
+            let larger = matches!(range_at(dest), Some((_, range, _)) if range > 0 && need > range);
+            if larger {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        what,
+                        "host ray tracing: a build larger than the title's range is made in a slab                          of its own (said once)"
+                    );
+                });
+                jobs.push(job);
+                continue;
+            }
             let Some((block, span)) = placed(dest, need, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else { continue };
             job.block = Some(block);

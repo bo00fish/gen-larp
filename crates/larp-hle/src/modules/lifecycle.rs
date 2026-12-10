@@ -120,8 +120,19 @@ fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32,
     // SAFETY: `area` receives the primary monitor's work area.
     let known =
         unsafe { wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) };
+    // GEN-LARP's launcher names the screen it is on: the window opens there,
+    // centred, where the launcher fades out.
+    let screen = std::env::var("GEN_LARP_SCREEN").ok().and_then(|v| {
+        let n: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (n.len() == 4 && n[2] > n[0] && n[3] > n[1])
+            .then(|| RECT { left: n[0], top: n[1], right: n[2], bottom: n[3] })
+    });
+    let on_screen = screen.is_some() && parent.is_null() && width > 0 && height > 0;
+    if let Some(s) = screen.filter(|_| on_screen) {
+        area = s;
+    }
     let fitted = fit_into(&area, width, height);
-    if !parent.is_null() || known == 0 || fitted == (width, height) {
+    if !parent.is_null() || (known == 0 && !on_screen) || (fitted == (width, height) && !on_screen) {
         return (x, y, width, height);
     }
     tracing::debug!(width, height, to = ?fitted, "title window: fitted to the screen");
