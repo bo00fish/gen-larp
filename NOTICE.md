@@ -45,6 +45,17 @@ by the launcher, profiles that leave the untested options at the game's
 values, the minimalist performance and shader pills, and the installer
 (`installer/`, Inno Setup).
 
+Phase 4 (0.1.8), speed: VODKA 0.4.14's City CPU Pack, ported from VODKA
+(skuza, GPL-3.0-or-later; itself from LarpCity pull requests #3859, #3746,
+#4648, #3635 and the Bandaid Tier 1 pack): the 8-shard fed graphics heap,
+the pager's refusal backoff and 256 MB arena keep, Intel `clzero` zeroing
+loops patched into native code at load, multi-threaded row-band texture
+detile, libdeflate decompression (`crates/larp-deflate`, libdeflate 1.27 by
+Eric Biggers, MIT, `third-party/libdeflate-1.27/COPYING`), libopus
+(`crates/larp-opus`, Opus 1.5.2, BSD-3-Clause,
+`third-party/opus-1.5.2/COPYING`) and a constant-time XMA code table. All
+CPU cores by default (thread placement `free`).
+
 ## Shipped with GEN-LARP
 
 - **MFG Unlocker** 1.7.2 by **dashdogy** (`mfg\MFGUnlocker.dll`, MIT License):

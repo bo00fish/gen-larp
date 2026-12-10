@@ -1227,6 +1227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-deflate"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "larp-formats"
 version = "0.1.0"
 
@@ -1270,10 +1277,12 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "larp-core",
+ "larp-deflate",
  "larp-formats",
  "larp-game",
  "larp-gpu",
  "larp-loader",
+ "larp-opus",
  "larp-pe",
  "larp-tracy",
  "opus-pure",
@@ -1295,6 +1304,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "larp-opus"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

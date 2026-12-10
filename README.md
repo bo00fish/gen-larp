@@ -4,9 +4,14 @@
 
 GEN-LARP runs the Xbox Series version of the game natively on Windows: an
 engine (`gen-larp-engine.exe`) and its own launcher (`GEN-LARP.exe`) in one
-install. It joins LarpCity's faithful translation (lighting, shadows,
-global illumination) with VODKA's speed work and water, and adds its own
-launcher, in-game menu, benchmark and installer.
+install.
+
+The name says where it comes from: **GEN** is **Genesis**, this project's
+own earlier engine, and **LARP** is the LarpCity engine family it now runs
+on. GEN-LARP joins LarpCity's faithful translation (lighting, shadows,
+global illumination) with VODKA's speed work and water, and keeps what
+Genesis built: the launcher, the in-game menu, the benchmark, the
+performance pill and the installer.
 
 **This repository and its installer contain no game files, game code, game
 assets, saves or keys.** You need your own copy of the Xbox Series game; the
@@ -95,7 +100,8 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0 -App
 
 ## Credits and licence
 
-GEN-LARP is distributed under **GPL-3.0-or-later** (`LICENSE`). It is built
+GEN-LARP is distributed under **GPL-3.0-or-later** (`LICENSE`). It grew out
+of **Genesis**, this project's earlier engine, and is built
 on **VODKA** (skuza), **LarpCity / LARP** and **VIctory**, all
 GPL-3.0-or-later, and includes **VI-Ultrawide** (outcome) and **MFG Unlocker** by **dashdogy** (MIT, frame generation 3x/4x). See `NOTICE.md`
 for what comes from where and the third-party components.
