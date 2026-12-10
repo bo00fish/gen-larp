@@ -15,6 +15,13 @@ mod paths;
 mod text;
 
 fn main() {
+    // DLLs only from System32 (and those the launcher names by path): the
+    // launcher's folder holds DLLs meant for the game (build.rs).
+    // SAFETY: a plain process setting, before any delay-loaded DLL.
+    unsafe {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories};
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS);
+    }
     std::panic::set_hook(Box::new(|info| {
         let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
         let _ = std::fs::write(dir.join("launcher-crash.txt"), format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
