@@ -300,11 +300,12 @@ fn paint_loop() {
         // The panels, under the menu's veil: not while it shows.
         if menu.is_none() {
             let k = (height as f32 / 1080.0).min(width as f32 / 1920.0).max(0.4);
+            let mut y = 14.0 * k;
             if let Some(p) = &corner {
-                paint_panel(&mut pixmap, fonts, k, p, false);
+                y += paint_perf_pill(&mut pixmap, fonts, k, p, y) + 10.0 * k;
             }
             if let Some(p) = &top {
-                paint_progress(&mut pixmap, fonts, k, p);
+                paint_progress(&mut pixmap, fonts, k, p, y);
             }
         }
         *READY.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -1074,42 +1075,125 @@ fn local_clock() -> String {
 
 // ---------------------------------------------------------------- panels (performance, progress)
 
-/// The colour of a panel's tone.
-fn tone_ink(t: super::Tone) -> [f32; 4] {
-    use super::Tone;
-    let rgb = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
-    match t {
-        Tone::Heading => ink(Ink::Text, 1.0),
-        Tone::Text => ink(Ink::Sub, 1.0),
-        Tone::Dim => ink(Ink::Dim, 1.0),
-        Tone::Value => ink(Ink::Text, 1.0),
-        Tone::Fixed => ink(Ink::Warn, 1.0),
-        Tone::Now => ink(Ink::Good, 1.0),
-        Tone::Later => ink(Ink::Warn, 1.0),
-        Tone::Rgb(c) => rgb(c),
-    }
+/// One part of a pill: a coloured label, a value, a small unit.
+struct Part {
+    label: &'static str,
+    value: String,
+    unit: &'static str,
+    warn: bool,
 }
 
-fn band_height(band: &super::Band, k: f32) -> f32 {
-    use super::Band;
-    match band {
-        Band::Plain | Band::Selected => 22.0 * k,
-        Band::Title => 30.0 * k,
-        Band::Head => 48.0 * k,
-        Band::Rule => 10.0 * k,
-        Band::Bars(_) => 46.0 * k,
-        Band::Meter { thick, .. } => (f32::from(*thick) + 7.0) * k,
+/// A slim pill in the middle of the top at `y`: the parts in a row, and
+/// with `progress` a thin pink-to-cyan line along its foot. Its height.
+fn paint_pill(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, y: f32, parts: &[Part], progress: Option<f32>) -> f32 {
+    let (ls, vs, us) = (14.0 * k, 17.0 * k, 12.0 * k);
+    let gap = 7.0 * k;
+    let between = 20.0 * k;
+    // A part with no label is a detail of the one before: dim, smaller, close to it.
+    let ds = 14.0 * k;
+    let detail = |p: &Part| p.label.is_empty();
+    let widths: Vec<f32> = parts
+        .iter()
+        .map(|p| {
+            let unit = if p.unit.is_empty() { 0.0 } else { 3.0 * k + fonts.width(p.unit, us, Weight::Regular) };
+            if detail(p) {
+                fonts.width(&p.value, ds, Weight::Regular) + unit
+            } else {
+                fonts.width(p.label, ls, Weight::Semi) + gap + fonts.width(&p.value, vs, Weight::Semi) + unit
+            }
+        })
+        .collect();
+    let space = |i: usize| if parts.get(i).is_some_and(detail) { 8.0 * k } else { between };
+    let pad = 20.0 * k;
+    let w = widths.iter().sum::<f32>() + (1..parts.len()).map(space).sum::<f32>() + 2.0 * pad;
+    let h = 38.0 * k;
+    let x = (pm.width() as f32 - w) / 2.0;
+    for i in 1..=5 {
+        let g = i as f32 * 2.0 * k;
+        fill_round(pm, x - g, y - g + 3.0 * k, w + 2.0 * g, h + 2.0 * g, h / 2.0 + g, [0.0, 0.0, 0.0, 0.03]);
     }
+    fill_round(pm, x, y, w, h, h / 2.0, [0.02, 0.02, 0.06, 0.80]);
+    stroke_round(pm, x, y, w, h, h / 2.0, 1.0 * k, [1.0, 1.0, 1.0, 0.12]);
+    let base = y + h / 2.0 + vs * 0.36;
+    let mut at = x + pad;
+    for (i, (p, pw)) in parts.iter().zip(&widths).enumerate() {
+        if i > 0 {
+            at += space(i);
+        }
+        let vw = if detail(p) {
+            fonts.draw(pm, at, base, &p.value, ds, Weight::Regular, ink(Ink::Sub, 1.0))
+        } else {
+            let lw = fonts.draw(pm, at, base, p.label, ls, Weight::Semi, ink(Ink::Accent, 1.0));
+            let vink = if p.warn { ink(Ink::Warn, 1.0) } else { ink(Ink::Text, 1.0) };
+            lw + gap + fonts.draw(pm, at + lw + gap, base, &p.value, vs, Weight::Semi, vink)
+        };
+        if !p.unit.is_empty() {
+            fonts.draw(pm, at + vw + 3.0 * k, base, p.unit, us, Weight::Regular, ink(Ink::Dim, 1.0));
+        }
+        at += pw;
+    }
+    if let Some(f) = progress {
+        let (lx, lw) = (x + h / 2.0, w - h);
+        let ly = y + h - 5.0 * k;
+        fill_round(pm, lx, ly, lw, 2.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.10]);
+        let done = lw * f.clamp(0.0, 1.0);
+        if done > 1.0
+            && let Some(r) = Rect::from_xywh(lx, ly, done, 2.0 * k)
+        {
+            gradient_rect(pm, r, Point::from_xy(lx, 0.0), Point::from_xy(lx + lw, 0.0), vec![
+                stop(0.0, ink(Ink::Pink, 1.0)),
+                stop(1.0, ink(Ink::Accent, 1.0)),
+            ]);
+        }
+    }
+    h
 }
 
-/// Draws one of the layer's panels as a glass card: at the top left
-/// (`top` false) or the middle of the top.
-/// The shader progress (the top panel: its first row's title and count,
-/// its meter's fill) as a card in the launcher's look, at the top middle.
-fn paint_progress(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Panel) {
+/// The performance overlay as one pill: FPS (and its frame time), the 1%
+/// low, GPU, CPU, RAM and VRAM, read from the panel `perf.rs` makes.
+fn paint_perf_pill(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Panel, y: f32) -> f32 {
+    use super::{Band, Tone};
+    let line = |label: &str| {
+        panel
+            .rows
+            .iter()
+            .find(|r| r.spans.first().is_some_and(|s| s.text == label))
+            .and_then(|r| r.spans.get(1))
+            .map(|s| (s.text.clone(), s.tone == Tone::Fixed))
+    };
+    let first = |t: &str| t.split_whitespace().next().unwrap_or("-").to_owned();
+    let mut parts = Vec::new();
+    if let Some(head) = panel.rows.iter().find(|r| r.band == Band::Head) {
+        let fps = head.spans.iter().find(|s| s.tone == Tone::Heading).map_or("-".to_owned(), |s| s.text.clone());
+        let warn = fps.parse::<f32>().is_ok_and(|f| f < 29.0);
+        parts.push(Part { label: "FPS", value: fps, unit: "", warn });
+        if let Some(ms) = head.spans.iter().rev().find(|s| s.text.ends_with(" ms")) {
+            parts.push(Part { label: "", value: ms.text.trim_end_matches(" ms").to_owned(), unit: "ms", warn: false });
+        }
+    }
+    if let Some((v, _)) = line("1% low") {
+        parts.push(Part { label: "1%", value: first(&v), unit: "", warn: false });
+    }
+    if let Some((v, _)) = line("GPU") {
+        parts.push(Part { label: "GPU", value: first(&v).trim_end_matches('%').to_owned(), unit: "%", warn: false });
+    }
+    if let Some((v, warn)) = line("CPU") {
+        parts.push(Part { label: "CPU", value: first(&v).trim_end_matches('%').to_owned(), unit: "%", warn });
+    }
+    if let Some((v, _)) = line("RAM") {
+        parts.push(Part { label: "RAM", value: first(&v), unit: "GB", warn: false });
+    }
+    if let Some((v, warn)) = line("VRAM") {
+        parts.push(Part { label: "VRAM", value: first(&v), unit: "GB", warn });
+    }
+    paint_pill(pm, fonts, k, y, &parts, None)
+}
+
+/// The shader progress (the top panel: its count, its meter's fill) as a
+/// small pill in the launcher's look.
+fn paint_progress(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Panel, y: f32) {
     use super::Band;
-    let title = panel.rows.first().and_then(|r| r.spans.first()).map_or("Preparing shaders", |s| s.text.as_str());
-    let count = panel.rows.first().and_then(|r| r.spans.get(1)).map_or("", |s| s.text.as_str());
+    let count = panel.rows.first().and_then(|r| r.spans.get(1)).map_or(String::new(), |s| s.text.replace(' ', ""));
     let fill = panel
         .rows
         .iter()
@@ -1119,130 +1203,13 @@ fn paint_progress(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Pan
         })
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
-    let w = pm.width() as f32;
-    let (cw, ch) = (560.0 * k, 132.0 * k);
-    let x = (w - cw) / 2.0;
-    let y = 32.0 * k;
-    for i in 1..=8 {
-        let g = i as f32 * 3.0 * k;
-        fill_round(pm, x - g, y - g + 6.0 * k, cw + 2.0 * g, ch + 2.0 * g, 24.0 * k + g, [0.0, 0.0, 0.0, 0.035]);
+    let mut parts = vec![Part { label: "SHADERS", value: format!("{:.0}", fill * 100.0), unit: "%", warn: false }];
+    if !count.is_empty() {
+        parts.push(Part { label: "", value: count, unit: "", warn: false });
     }
-    fill_round(pm, x, y, cw, ch, 24.0 * k, [0.05, 0.04, 0.12, 0.84]);
-    stroke_round(pm, x, y, cw, ch, 24.0 * k, 1.2 * k, [1.0, 1.0, 1.0, 0.18]);
-    let pad = 32.0 * k;
-    if let Some(r) = Rect::from_xywh(x + pad, y + 14.0 * k, 48.0 * k, 3.0 * k) {
-        gradient_rect(pm, r, Point::from_xy(x + pad, 0.0), Point::from_xy(x + pad + 48.0 * k, 0.0), vec![
-            stop(0.0, ink(Ink::Pink, 1.0)),
-            stop(1.0, ink(Ink::Accent, 1.0)),
-        ]);
-    }
-    fonts.draw(pm, x + pad, y + 50.0 * k, title, 20.0 * k, Weight::Semi, ink(Ink::Text, 1.0));
-    let line = if count.is_empty() { "Built once, then kept for every start".to_owned() } else { format!("{count}  ·  built once, then kept") };
-    fonts.draw(pm, x + pad, y + 78.0 * k, &line, 15.0 * k, Weight::Regular, ink(Ink::Sub, 1.0));
-    let pct = format!("{:.0}%", fill * 100.0);
-    let pw = fonts.width(&pct, 40.0 * k, Weight::Light);
-    fonts.draw(pm, x + cw - pad - pw, y + 66.0 * k, &pct, 40.0 * k, Weight::Light, ink(Ink::Accent, 1.0));
-    let bw = cw - 2.0 * pad;
-    let by = y + ch - 30.0 * k;
-    fill_round(pm, x + pad, by, bw, 6.0 * k, 3.0 * k, [1.0, 1.0, 1.0, 0.12]);
-    let done = bw * fill;
-    if done > 1.0
-        && let Some(r) = Rect::from_xywh(x + pad, by, done, 6.0 * k)
-    {
-        gradient_rect(pm, r, Point::from_xy(x + pad, 0.0), Point::from_xy(x + pad + bw, 0.0), vec![
-            stop(0.0, ink(Ink::Pink, 1.0)),
-            stop(1.0, ink(Ink::Accent, 1.0)),
-        ]);
-    }
+    paint_pill(pm, fonts, k, y, &parts, Some(fill));
 }
 
-fn paint_panel(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Panel, top: bool) {
-    use super::Band;
-    let size = 15.0 * k;
-    let cw = fonts.width("0", size, Weight::Regular) * 1.08;
-    let pad = 18.0 * k;
-    let inner = f32::from(panel.columns) * cw;
-    let w = inner + 2.0 * pad;
-    let h: f32 = panel.rows.iter().map(|r| band_height(&r.band, k)).sum::<f32>() + 2.0 * pad + 4.0 * k;
-    let x = if top { (pm.width() as f32 - w) / 2.0 } else { 24.0 * k };
-    let y = 24.0 * k;
-    for i in 1..=6 {
-        let g = i as f32 * 2.5 * k;
-        fill_round(pm, x - g, y - g + 4.0 * k, w + 2.0 * g, h + 2.0 * g, 18.0 * k + g, [0.0, 0.0, 0.0, 0.03]);
-    }
-    fill_round(pm, x, y, w, h, 18.0 * k, [0.03, 0.025, 0.09, 0.72]);
-    stroke_round(pm, x, y, w, h, 18.0 * k, 1.2 * k, [1.0, 1.0, 1.0, 0.14]);
-    let left = x + pad;
-    let right = left + inner;
-    let mut at = y + pad - 2.0 * k;
-    for row in &panel.rows {
-        let rh = band_height(&row.band, k);
-        match &row.band {
-            Band::Rule => {
-                fill_round(pm, left, at + rh / 2.0, inner, 1.0 * k, 0.5 * k, [1.0, 1.0, 1.0, 0.12]);
-            }
-            Band::Bars(bars) => {
-                let n = bars.len().max(1) as f32;
-                let bw = inner / n;
-                let base = at + rh - 6.0 * k;
-                let full = rh - 10.0 * k;
-                for (i, &(height, tone)) in bars.iter().enumerate() {
-                    let bh = (f32::from(height) / 255.0 * full).max(1.5 * k);
-                    let c = if tone == super::Tone::Fixed { ink(Ink::Pink, 1.0) } else { ink(Ink::Accent, 0.85) };
-                    fill_round(pm, left + i as f32 * bw, base - bh, (bw - 1.0 * k).max(1.0), bh, (bw / 2.0).min(1.5 * k), c);
-                }
-            }
-            Band::Meter { parts, mark, thick } => {
-                let th = f32::from(*thick) * k;
-                let ty = at + 2.0 * k;
-                fill_round(pm, left, ty, inner, th, th / 2.0, [1.0, 1.0, 1.0, 0.10]);
-                let mut px = left;
-                for &(share, c) in parts {
-                    let pw = inner * f32::from(share) / 65535.0;
-                    if pw > 0.5 {
-                        let rgba = [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
-                        fill_round(pm, px, ty, pw, th, (th / 2.0).min(pw / 2.0), rgba);
-                    }
-                    px += pw;
-                }
-                if let Some(m) = mark {
-                    let mx = left + inner * f32::from(*m) / 65535.0;
-                    fill_round(pm, mx - 1.0 * k, ty - 2.0 * k, 2.0 * k, th + 4.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.9]);
-                }
-            }
-            band => {
-                if *band == Band::Selected {
-                    fill_round(pm, left - 6.0 * k, at, inner + 12.0 * k, rh, 6.0 * k, [1.0, 1.0, 1.0, 0.12]);
-                }
-                let head = *band == Band::Head;
-                let base = at + rh * 0.5 + size * 0.36;
-                let mut after_big: Option<f32> = None;
-                for (n, span) in row.spans.iter().enumerate() {
-                    let chars = span.text.chars().count() as u16;
-                    let big = head && n == 0;
-                    let (sz, wt) = if big { (40.0 * k, Weight::Light) } else if *band == Band::Title || span.tone == super::Tone::Heading { (size, Weight::Semi) } else { (size, Weight::Regular) };
-                    let c = if big { ink(Ink::Text, 1.0) } else { tone_ink(span.tone) };
-                    let by = if big { at + rh * 0.5 + 40.0 * k * 0.36 } else { base };
-                    let ends_right = span.column + chars >= panel.columns;
-                    let tx = if ends_right && !big {
-                        right - fonts.width(&span.text, sz, wt)
-                    } else if head && n > 0 && !ends_right {
-                        // After the big figure, by its own width.
-                        let x0 = after_big.unwrap_or(left);
-                        x0 + 8.0 * k
-                    } else {
-                        left + f32::from(span.column) * cw
-                    };
-                    let drawn = fonts.draw(pm, tx, by, &span.text, sz, wt, c);
-                    if head {
-                        after_big = Some(tx + drawn);
-                    }
-                }
-            }
-        }
-        at += rh;
-    }
-}
 
 // ---------------------------------------------------------------- the present's part
 
@@ -1464,13 +1431,14 @@ mod tests {
         let sp = |column: u16, text: &str, tone: Tone| Span { column, text: text.into(), tone };
         let line = |l: &str, v: &str, t: Tone| Row { band: Band::Plain, spans: vec![sp(0, l, Tone::Dim), sp(30 - v.chars().count() as u16, v, t)] };
         let mut rows = vec![
-            Row { band: Band::Head, spans: vec![sp(0, "72", Tone::Heading), sp(5, "(141)", Tone::Rgb([0x4a, 0xde, 0x80])), sp(11, "fps", Tone::Dim), sp(23, "13.9 ms", Tone::Value)] },
+            Row { band: Band::Head, spans: vec![sp(0, "29", Tone::Heading), sp(5, "(141)", Tone::Rgb([0x4a, 0xde, 0x80])), sp(11, "fps", Tone::Dim), sp(23, "13.9 ms", Tone::Value)] },
             Row { band: Band::Bars((0..120).map(|i| (((i * 37) % 90 + 60) as u8, if i % 41 == 0 { Tone::Fixed } else { Tone::Value })).collect()), spans: vec![] },
         ];
         rows.push(line("1% low", " 58 fps   17.2 ms", Tone::Value));
         rows.push(line("0.1% low", " 49 fps   20.4 ms", Tone::Value));
         rows.push(line("GPU", "96%  0 MB/frame", Tone::Value));
         rows.push(line("CPU", "41%  PC 55%", Tone::Value));
+        rows.push(line("RAM", "10.4 GB", Tone::Value));
         rows.push(line("VRAM", "9.4 / 10.3 / 11.0 GB", Tone::Value));
         rows.push(Row { band: Band::Meter { parts: vec![(20000, [0xf9, 0x73, 0x16]), (15000, [0x38, 0xbd, 0xf8]), (9000, [0xc0, 0x84, 0xfc])], mark: Some(60000), thick: 4 }, spans: vec![] });
         rows.push(line("pipelines", "4753", Tone::Value));
@@ -1480,8 +1448,9 @@ mod tests {
             Row { band: Band::Meter { parts: vec![(42000, [0xff, 0x4f, 0xa3])], mark: None, thick: 4 }, spans: vec![] },
         ] };
         let mut hud = Pixmap::new(2560, 1440).unwrap();
-        paint_panel(&mut hud, &mut fonts, 1440.0 / 1080.0, &perf, false);
-        paint_progress(&mut hud, &mut fonts, 1440.0 / 1080.0, &progress);
+        let k = 1440.0 / 1080.0;
+        let h = paint_perf_pill(&mut hud, &mut fonts, k, &perf, 14.0 * k);
+        paint_progress(&mut hud, &mut fonts, k, &progress, 24.0 * k + h);
         paint_toast(&mut hud, &mut fonts, 1440.0 / 1080.0, &Toast { title: "GEN-LARP".into(), line: "F10 menu  ·  Alt+F10 quit".into(), dot: Some(Ink::Pink), ..Toast::default() }, false);
         let mut p4 = std::path::PathBuf::from(&path);
         p4.set_extension("hud.png");
