@@ -1758,6 +1758,11 @@ pub(crate) fn nr_at_present() -> bool {
     *AT.get_or_init(|| nr::asked() && !std::env::var("LARP_DLSSNR_AT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("dlss")))
 }
 
+/// DLSS 5's look from the menu: 0 off, 1 weak, 2 medium, 3 strong, 4 max.
+pub fn ask_neural(level: u32) {
+    nr::LEVEL.store(level.min(4), Relaxed);
+}
+
 /// DLSS 5 on the picture `shown` is about to present (see [`nr_at_present`]).
 pub(crate) fn nr_present(host: &crate::host::Host, shown: &crate::resource::HostTexture) {
     if nr_at_present() {
@@ -1792,6 +1797,20 @@ mod nr {
     unsafe impl Sync for Nr {}
 
     pub(super) static NR: OnceLock<Nr> = OnceLock::new();
+    /// The menu's level ([`super::ask_neural`]); `dlss5\tune.txt` goes over it.
+    pub(super) static LEVEL: AtomicU32 = AtomicU32::new(3);
+
+    /// The look and strength of a menu level.
+    fn level_look(level: u32) -> (f32, Look) {
+        let l = |style, i, st, t| Look { preset: 0, style, intensity: i, structure: st, tone: t, skin: -1.0, auto_mask: 1 };
+        match level {
+            0 => (0.0, LOOK),
+            1 => (1.0, l(1, 0.6, 0.6, 0.6)),
+            2 => (1.0, l(1, 1.0, 1.0, 1.0)),
+            4 => (1.0, l(0, 2.0, 1.5, 1.5)),
+            _ => (1.0, LOOK),
+        }
+    }
     /// The feature, once made (milestone 1: made once, kept for the run).
     static FEATURE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1986,7 +2005,8 @@ mod nr {
         let mut at = TUNED_AT.lock().unwrap_or_else(|e| e.into_inner());
         if at.is_none_or(|t| t.elapsed().as_secs() >= 1) {
             *at = Some(std::time::Instant::now());
-            let mut strength = env_f32("LARP_DLSSNR_STRENGTH").unwrap_or(1.0);
+            let (level_strength, level_look) = level_look(LEVEL.load(Relaxed));
+            let mut strength = env_f32("LARP_DLSSNR_STRENGTH").unwrap_or(level_strength);
             // A scale on the white point measured from the scene (1: the
             // frame's average lands at mid-grey for the model).
             let mut white = env_f32("LARP_DLSSNR_WHITE").unwrap_or(1.0);
@@ -1994,7 +2014,7 @@ mod nr {
             // (0); on DLSS's HDR output its light on DLSS's colours (1).
             let mut mode = env_f32("LARP_DLSSNR_MODE").unwrap_or(if super::nr_at_present() { 0.0 } else { 1.0 });
             let mut chroma = env_f32("LARP_DLSSNR_CHROMA").unwrap_or(0.0);
-            let mut look = LOOK;
+            let mut look = level_look;
             // Never more than 10% darker, at most 1.4x brighter: DLSS 5
             // players' settings for bright pictures without grain.
             let mut floor = env_f32("LARP_DLSSNR_FLOOR").unwrap_or(0.9);

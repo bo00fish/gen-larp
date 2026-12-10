@@ -62,6 +62,9 @@ pub enum Target {
     ScreenEffect(ScreenEffect),
     /// GEN-LARP (from Genesis): the cinematic grade after DLSS (`larp_gpu::cinematic::ask`): 0..=3.
     CinematicGrade,
+    /// DLSS 5 neural rendering's look (`larp_gpu::dlss::ask_neural`): 0 off,
+    /// 1 weak, 2 medium, 3 strong, 4 max.
+    NeuralLevel,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -95,6 +98,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::CinematicGrade => Some("off"),
+            Target::NeuralLevel => Some("strong"),
         }
     }
 
@@ -117,7 +121,8 @@ impl Target {
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
-            | Target::CinematicGrade => false,
+            | Target::CinematicGrade
+            | Target::NeuralLevel => false,
         }
     }
 }
@@ -526,6 +531,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("filmic", 1.0), c("vivid", 2.0), c("photoreal", 3.0)],
         when: When::Now,
         env: Some("LARP_CINEMATIC_GRADE"),
+    },
+    Setting {
+        key: "dlss5_strength",
+        page: Page::Picture,
+        label: "DLSS 5 strength",
+        about: "NVIDIA DLSS 5 neural rendering (upscaler dlss5, with nvngx_dlssnr.dll in dlss5): weak and medium keep the game's look, strong and max relight faces and the world more.",
+        target: Target::NeuralLevel,
+        choices: &[c("off", 0.0), c("weak", 1.0), c("medium", 2.0), c("strong", 3.0), c("max", 4.0)],
+        when: When::Now,
+        env: Some("LARP_DLSSNR_LEVEL"),
     },
     Setting {
         key: "scaling_mode",

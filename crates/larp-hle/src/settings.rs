@@ -224,7 +224,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
-        Target::DlssPreset | Target::CinematicGrade => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::DlssPreset | Target::CinematicGrade | Target::NeuralLevel => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -273,6 +273,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CinematicGrade => larp_gpu::cinematic::ask(value.unwrap_or(0.0) as u32),
+        Target::NeuralLevel => larp_gpu::dlss::ask_neural(value.unwrap_or(3.0) as u32),
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
 }
@@ -290,7 +291,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
-        Target::FirstPerson | Target::ScreenEffect(_) | Target::CinematicGrade | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::FirstPerson | Target::ScreenEffect(_) | Target::CinematicGrade | Target::NeuralLevel | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -617,7 +618,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
-            | Target::CinematicGrade => None,
+            | Target::CinematicGrade
+            | Target::NeuralLevel => None,
         }
     }
 }
@@ -659,7 +661,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
-            | Target::CinematicGrade => {}
+            | Target::CinematicGrade
+            | Target::NeuralLevel => {}
         }
     }
 }
