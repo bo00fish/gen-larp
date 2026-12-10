@@ -38,7 +38,7 @@ foreach ($dir in "dlss", "fsr", "streamline", "D3D12", "shader-replace", "licens
     if (Test-Path $from) { Copy-Item $from (Join-Path $stage $dir) -Recurse }
 }
 New-Item -ItemType Directory -Force (Join-Path $stage "launcher") | Out-Null
-foreach ($f in "game-files.tsv", "menu-music.mp3", "shader-music.mp3") {
+foreach ($f in @("game-files.tsv")) {
     Copy-Item (Join-Path $root "apps\launcher\assets\$f") (Join-Path $stage "launcher\$f")
 }
 foreach ($f in "SDL3.dll", "controls.example.ini") {
