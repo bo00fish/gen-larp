@@ -137,27 +137,6 @@ pub fn last_save(paths: &Paths) -> Option<u64> {
     (best > 0).then_some(best)
 }
 
-/// The last in-game benchmark's result (`benchmarks\latest.txt`, written by
-/// the engine): average and 1% low frames per second.
-pub struct BenchResult {
-    pub avg_fps: f32,
-    pub low_fps: f32,
-    pub when: u64,
-}
-
-pub fn last_benchmark(paths: &Paths) -> Option<BenchResult> {
-    let file = paths.benchmarks.join("latest.txt");
-    let text = std::fs::read_to_string(&file).ok()?;
-    let get = |key: &str| {
-        text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_owned()))
-    };
-    Some(BenchResult {
-        avg_fps: get("avg_fps")?.parse().ok()?,
-        low_fps: get("low1_fps").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-        when: std::fs::metadata(&file).map(|m| mtime(&m)).unwrap_or(0),
-    })
-}
-
 // === Dates and durations ===
 
 /// Local (year, month, day, hour, minute) of `unix` seconds.

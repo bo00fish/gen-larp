@@ -912,24 +912,12 @@ fn show_bench(s: &State) {
     let mut details = Details {
         title: "Benchmark".into(),
         about: format!(
-            "Closes the menu, counts down from three, then records every frame for {length} seconds while you play or stand still. Drive the same street each time to compare settings. The result shows on screen, here, and on the launcher's home screen."
+            "Closes the menu, counts down from three, then records every frame for {length} seconds while you play or stand still. Drive the same street each time to compare settings. The result shows on screen when the run ends."
         ),
         file: "Results: GEN-LARP\\USERDATA\\benchmarks".into(),
         note: s.menu.note.clone().map(|n| (n, Ink::Accent)),
         ..Details::default()
     };
-    if let Some(r) = bench::last() {
-        details.title = "Last result".into();
-        details.figures = vec![
-            (format!("{:.0}", r.avg_fps), "fps".into(), "Average".into()),
-            (format!("{:.0}", r.low1_fps), "fps".into(), "1% low".into()),
-            (format!("{:.0}", r.low01_fps), "fps".into(), "0.1% low".into()),
-            (format!("{:.0}", r.shown_fps), "fps".into(), "Shown (with FG)".into()),
-            (format!("{:.0}", r.worst_ms), "ms".into(), "Longest frame".into()),
-            (format!("{:.0}", r.seconds), "s".into(), r.when.clone()),
-        ];
-        details.about = format!("{} frames recorded. Start another run to compare.", r.frames);
-    }
     if running {
         details.effect = Some(("A run is going on now".into(), Ink::Bad));
     }

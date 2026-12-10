@@ -27,7 +27,6 @@ const AR: &[(&str, &str)] = &[
     ("Profile", "الملف"),
     ("Benchmark", "اختبار الأداء"),
     ("Never", "أبداً"),
-    ("No run yet", "لا يوجد اختبار بعد"),
     ("Today", "اليوم"),
     ("Yesterday", "أمس"),
     ("sessions", "جلسات"),

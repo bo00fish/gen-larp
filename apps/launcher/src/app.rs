@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::{Audio, Sound, Track};
 use crate::config::{self, Catalog, Map, Source, opt};
 use crate::draw::{self as d, Icon, Weight};
-use crate::game::{self, BenchResult, Playtime, Verify};
+use crate::game::{self, Playtime, Verify};
 use crate::launch::{self, Event, Launch};
 use crate::pad::{self, Nav, Pad};
 use crate::paths::Paths;
@@ -74,7 +74,6 @@ pub struct App {
     art_rx: Option<Receiver<Option<game::Art>>>,
     playtime: Playtime,
     last_save: Option<u64>,
-    bench: Option<BenchResult>,
 
     page: Page,
     page_at: Instant,
@@ -121,7 +120,6 @@ impl App {
             larp: config::load_larp(&paths),
             playtime: game::load_playtime(&paths),
             last_save: game::last_save(&paths),
-            bench: game::last_benchmark(&paths),
             prefs,
             folder: None,
             verify: None,
@@ -608,7 +606,6 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(opt(&self.engine, "forgeFullscreen", "off") == "on"));
             self.playtime = game::load_playtime(&self.paths);
             self.last_save = game::last_save(&self.paths);
-            self.bench = game::last_benchmark(&self.paths);
             self.engine = config::load_engine(&self.paths);
             self.larp = config::load_larp(&self.paths);
             if let Some(a) = self.audio.as_mut() {
@@ -941,10 +938,6 @@ impl App {
                     format!("{upscaler} {mode}").trim().to_owned(),
                     format!("{console}  ·  FG {fg}"),
                 ),
-                match &self.bench {
-                    Some(b) => (t("Benchmark"), format!("{:.1} FPS", b.avg_fps), format!("1% low {:.1}  ·  {}", b.low_fps, game::when(b.when))),
-                    None => (t("Benchmark"), "—".into(), t("No run yet")),
-                },
             ];
             let avail = screen.width() - 2.0 * MARGIN;
             let n = cards.len() as f32;
