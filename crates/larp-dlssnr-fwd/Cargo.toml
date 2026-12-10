@@ -1,0 +1,12 @@
+[package]
+name = "larp-dlssnr-fwd"
+description = "The caller DLSS 5's neural rendering model accepts: shipped as dlss5\\nvngx.dll_gen-larp-dlssnr.dll"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

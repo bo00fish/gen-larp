@@ -798,6 +798,9 @@ pub fn prepare() -> Result<String, String> {
     }
     let preset = preset();
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
+    if let Err(why) = nr::prepare(get_capability, layout, host.device.as_raw()) {
+        tracing::info!("DLSS 5 neural rendering: off ({why})");
+    }
     let _ = NGX.set(Ngx {
         allocate,
         destroy,
@@ -1264,6 +1267,9 @@ fn make_feature(
         return None;
     }
     CREATED.fetch_add(1, Relaxed);
+    if packed.is_none() {
+        nr::create(list, output);
+    }
     tracing::info!(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
@@ -1734,4 +1740,140 @@ pub(crate) fn report(frames: f64) {
         RELEASED.load(Relaxed),
         FORCED.load(Relaxed),
     );
+}
+
+/// DLSS 5: NVIDIA's neural rendering model (`nvngx_dlssnr.dll`, NGX feature
+/// 18) after DLSS, the player's own copy in `dlss5\`, reached through
+/// `nvngx.dll_gen-larp-dlssnr.dll` (`larp-dlssnr-fwd`), the caller the model
+/// accepts. `LARP_DLSSNR=1` asks for it. The approach follows
+/// OptiScaler-DLSSNR (Dagherbou, GPL-3.0).
+mod nr {
+    use super::{GetParams, Layout, Map, Params, succeeded, wide};
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    type Load = unsafe extern "C" fn(*const u16) -> i32;
+    type Init = unsafe extern "C" fn(u64, *const u16, *mut c_void, i32, *const c_void) -> i32;
+    type Create = unsafe extern "C" fn(*mut c_void, *const c_void, *mut *mut c_void) -> i32;
+    type Evaluate = unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) -> i32;
+    type Release = unsafe extern "C" fn(*mut c_void) -> i32;
+
+    pub(super) struct Nr {
+        pub(super) create: Create,
+        pub(super) evaluate: Evaluate,
+        pub(super) release: Release,
+        /// The core's capability map: it carries what the model's feature
+        /// needs at its making. Kept for the run.
+        pub(super) caps: Map,
+    }
+    // SAFETY: function pointers and the core's map, used under NGX's lock.
+    unsafe impl Send for Nr {}
+    // SAFETY: as above.
+    unsafe impl Sync for Nr {}
+
+    pub(super) static NR: OnceLock<Nr> = OnceLock::new();
+    /// The feature, once made (milestone 1: made once, kept for the run).
+    static FEATURE: AtomicUsize = AtomicUsize::new(0);
+
+    /// NGX's SDK version the model is started at (OptiScaler-DLSSNR's).
+    const SDK: i32 = 0x15;
+    /// The application identifier the model is started with
+    /// (OptiScaler's generic one, which it is known to accept).
+    const APP: u64 = 0x2448_0451;
+
+    pub(super) fn asked() -> bool {
+        std::env::var("LARP_DLSSNR").is_ok_and(|v| matches!(v.trim(), "1" | "on"))
+    }
+
+    fn folder() -> Option<std::path::PathBuf> {
+        Some(std::env::current_exe().ok()?.parent()?.join("dlss5"))
+    }
+
+    /// Loads the forwarder and the model and starts the model on the host
+    /// device. Err: why DLSS 5 is off.
+    pub(super) fn prepare(get_capability: GetParams, layout: Layout, device: *mut c_void) -> Result<(), String> {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        if !asked() {
+            return Err("not asked for: LARP_DLSSNR".to_owned());
+        }
+        let dir = folder().ok_or("no program folder")?;
+        let model = dir.join("nvngx_dlssnr.dll");
+        let fwd = dir.join("nvngx.dll_gen-larp-dlssnr.dll");
+        if !model.is_file() {
+            return Err(format!("no {}", model.display()));
+        }
+        if !fwd.is_file() {
+            return Err(format!("no {}", fwd.display()));
+        }
+        let fwd_w = wide(&fwd.to_string_lossy());
+        // SAFETY: a terminated path.
+        let module = unsafe { LoadLibraryW(fwd_w.as_ptr()) };
+        if module.is_null() {
+            return Err("the forwarder did not load".to_owned());
+        }
+        macro_rules! get {
+            ($name:literal, $t:ty) => {{
+                // SAFETY: a loaded module and a terminated name.
+                let p = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) }
+                    .ok_or(concat!("the forwarder has no ", $name))?;
+                // SAFETY: the forwarder's export of this signature (`larp-dlssnr-fwd`).
+                unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $t>(p) }
+            }};
+        }
+        let load = get!("gl_nr_load", Load);
+        let init = get!("gl_nr_init", Init);
+        let create = get!("gl_nr_create", Create);
+        let evaluate = get!("gl_nr_evaluate", Evaluate);
+        let release = get!("gl_nr_release", Release);
+        let model_w = wide(&model.to_string_lossy());
+        // SAFETY: a terminated path.
+        if unsafe { load(model_w.as_ptr()) } != 1 {
+            return Err(format!("{} did not load as NVIDIA's model", model.display()));
+        }
+        let mut caps: *mut Params = std::ptr::null_mut();
+        // SAFETY: the core's export; it writes the map's pointer.
+        let result = unsafe { get_capability(&mut caps) };
+        if !succeeded(result) || caps.is_null() {
+            return Err(format!("no capability map for the model ({result:#x})"));
+        }
+        let data = wide(&std::env::temp_dir().to_string_lossy());
+        // SAFETY: the live host device, a terminated folder and the core's map.
+        let result = unsafe { init(APP, data.as_ptr(), device, SDK, caps.cast()) };
+        if result != 1 {
+            return Err(format!("NVIDIA's model refused to start ({:#x})", result as u32));
+        }
+        let version = std::fs::metadata(&model).map(|m| m.len() >> 20).unwrap_or(0);
+        tracing::info!(model = %model.display(), mb = version, "DLSS 5 neural rendering: model started");
+        let _ = NR.set(Nr { create, evaluate, release, caps: Map { params: caps, layout } });
+        Ok(())
+    }
+
+    /// Makes the feature on `list` (open, run after it), for an output of
+    /// `output`; once.
+    pub(super) fn create(list: *mut c_void, output: [u32; 2]) {
+        let Some(nr) = NR.get() else { return };
+        if FEATURE.load(Relaxed) != 0 {
+            return;
+        }
+        let m = &nr.caps;
+        m.set_u32(c"DLSSNR.Enabled", 1);
+        m.set_u32(c"DLSSNR.Width", output[0]);
+        m.set_u32(c"DLSSNR.Height", output[1]);
+        m.set_u32(c"CreationNodeMask", 1);
+        m.set_u32(c"VisibilityNodeMask", 1);
+        m.set_u32(c"DLSSNR.Hint.Render.Preset", 0);
+        m.set_f32(c"DLSSNR.Intensity", 1.0);
+        m.set_u32(c"DLSSNR.Style", 0);
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: an open host list, the core's map and an out pointer.
+        let result = unsafe { (nr.create)(list, m.params.cast(), &mut handle) };
+        if result == 1 && !handle.is_null() {
+            FEATURE.store(handle as usize, Relaxed);
+            tracing::info!(output = format_args!("{}x{}", output[0], output[1]), "DLSS 5 neural rendering: feature made");
+        } else {
+            FEATURE.store(1, Relaxed);
+            tracing::warn!(result = format_args!("{:#x}", result as u32), "DLSS 5 neural rendering: NVIDIA's model refused the feature");
+        }
+    }
 }

@@ -47,6 +47,10 @@ tracy = ["larp-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`larp-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["larp-hle/aftermath"]
+# Only for the PGO training build (built with `-Cprofile-generate`): writes
+# the profile every `LARP_PGO_DUMP_SECS` seconds (default 60), because a
+# run ended by force never reaches the exit that would write it.
+pgo-gen = []
 
 [lints]
 workspace = true

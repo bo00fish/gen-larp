@@ -193,6 +193,8 @@ enum Console {
 
 fn main() -> Result<()> {
     larp_core::logging::init();
+    #[cfg(feature = "pgo-gen")]
+    pgo_dump();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
@@ -282,4 +284,19 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let game = larp_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
     Ok(game.into_iter().collect())
+}
+
+/// PGO training build: writes the profile now and then (`pgo-gen` feature).
+#[cfg(feature = "pgo-gen")]
+fn pgo_dump() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> i32;
+    }
+    let secs: u64 = std::env::var("LARP_PGO_DUMP_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        // SAFETY: the instrumented runtime's own writer; it merges into the file.
+        let r = unsafe { __llvm_profile_write_file() };
+        tracing::info!(result = r, "pgo: profile written");
+    });
 }
