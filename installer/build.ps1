@@ -46,6 +46,15 @@ foreach ($f in "SDL3.dll", "controls.example.ini") {
     if (Test-Path $from) { Copy-Item $from $stage }
 }
 
+# MFG Unlocker by dashdogy (MIT): frame generation 3x/4x, with its licence.
+$mfg = Join-Path $App "mfg\MFGUnlocker.dll"
+if (Test-Path $mfg) {
+    New-Item -ItemType Directory -Force (Join-Path $stage "mfg") | Out-Null
+    Copy-Item $mfg (Join-Path $stage "mfg\MFGUnlocker.dll")
+    New-Item -ItemType Directory -Force (Join-Path $stage "licenses") | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot "licenses\MFG-Unlocker.txt") (Join-Path $stage "licenses\MFG-Unlocker.txt")
+}
+
 # The Microsoft C++ runtime beside the programs (app-local, as LarpCity ships it).
 foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
     Copy-Item (Join-Path $VcRuntime $f) $stage

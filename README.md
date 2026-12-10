@@ -97,5 +97,5 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0 -App
 
 GEN-LARP is distributed under **GPL-3.0-or-later** (`LICENSE`). It is built
 on **VODKA** (skuza), **LarpCity / LARP** and **VIctory**, all
-GPL-3.0-or-later, and includes **VI-Ultrawide** (outcome). See `NOTICE.md`
+GPL-3.0-or-later, and includes **VI-Ultrawide** (outcome) and **MFG Unlocker** by **dashdogy** (MIT, frame generation 3x/4x). See `NOTICE.md`
 for what comes from where and the third-party components.

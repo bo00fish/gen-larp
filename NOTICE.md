@@ -44,3 +44,11 @@ instead of dropped, DLSS 5 treated as DLSS, the NVIDIA shader heap profile set
 by the launcher, profiles that leave the untested options at the game's
 values, the minimalist performance and shader pills, and the installer
 (`installer/`, Inno Setup).
+
+## Shipped with GEN-LARP
+
+- **MFG Unlocker** 1.7.2 by **dashdogy** (`mfg\MFGUnlocker.dll`, MIT License):
+  DLSS multi frame generation 3x/4x, loaded when frame generation is on. Shipped
+  unchanged; its licence and notices are in `licenses\MFG-Unlocker.txt`.
+- **Arabic** uses the Meerab team's (معراب) Arabic patch, which only Meerab may
+  distribute: each player downloads it from Meerab and points GEN-LARP to it.
