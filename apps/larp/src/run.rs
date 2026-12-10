@@ -274,6 +274,7 @@ pub fn run(
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());
+    crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
     let late = LateDlls {

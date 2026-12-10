@@ -1157,16 +1157,18 @@ impl Pending {
     }
 }
 
-/// Whether announcements use the 8-shard unlocked-copy path: `LARP_OPT_FEED_UNLOCKED`,
-/// on by default; set `=0` to fall back to the single-lock feed coalescer.
+/// Whether announcements use the 8-shard unlocked-copy path: `LARP_OPT_FEED_UNLOCKED=1`.
+/// Off by default in GEN-LARP: on an i5-13400F + RTX 4070 the shards took the
+/// submit thread's preparing from 11.3 ms to 18.1 ms a frame (195 submissions
+/// against 52), with no gain in frames.
 fn outside_lock() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_OPT_FEED_UNLOCKED")
+        let on = std::env::var("LARP_OPT_FEED_UNLOCKED")
             .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
         if !on {
-            tracing::info!("the fed graphics heap: bytes taken under the feed's lock (LARP_OPT_FEED_UNLOCKED=0), no shards");
+            tracing::info!("the fed graphics heap: bytes taken under the feed's lock (LARP_OPT_FEED_UNLOCKED=1 for shards)");
         }
         on
     })

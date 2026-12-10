@@ -1116,6 +1116,14 @@ pub struct Speech {
 }
 
 /// The hooks of one build.
+/// The title's fence wait (`+0x4FB0AD0`) and its default comparison helper
+/// (`+0x10A330`: `sub rcx, rdx; bt rcx, 55; setae al`). From LarpCity #4477.
+#[derive(Debug, Clone, Copy)]
+pub struct FenceWait {
+    pub wait: Function,
+    pub default_compare: usize,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
     /// BLAKE3 of the original executable, hex.
@@ -1212,6 +1220,8 @@ pub struct Hooks {
     pub constant_alignments: &'static [usize],
     /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
+    /// The title's fence wait, slept on with `WaitOnAddress` (`apps/larp` `hooks.rs` `fence_wait`).
+    pub fence_wait: Option<FenceWait>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1897,6 +1907,15 @@ const HOOKS: &[Hooks] = &[Hooks {
             // test al, 40h; sete cl; or cl, bl; test cl, 1; jne +43h: SPOTMETER_fast's block.
             (0x49_6b47, &[0xa8, 0x40, 0x0f, 0x94, 0xc1, 0x08, 0xd9, 0xf6, 0xc1, 0x01, 0x75, 0x43]),
         ],
+    }),
+    fence_wait: Some(FenceWait {
+        wait: Function {
+            rva: 0x4FB_0AD0,
+            // Eight pushes and the frame's allocation.
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58],
+            rip_relative: &[],
+        },
+        default_compare: 0x10_A330,
     }),
 }];
 

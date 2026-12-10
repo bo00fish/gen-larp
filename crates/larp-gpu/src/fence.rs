@@ -337,6 +337,9 @@ pub(crate) fn set(this: This, value: u64) {
         // concurrent D3D12 fence rewind can never let an older signal wake a
         // waiter registered after the rewind.
         fence.value.store(value, Ordering::Release);
+        // Title threads asleep on the value in the title's fence wait
+        // (`apps/larp` `hooks.rs` `fence_wait`, LarpCity #4477).
+        wake_address((&raw const fence.value).cast());
         {
             let list = waiters.as_mut().unwrap();
             if !list.is_empty() {
@@ -396,6 +399,79 @@ extern "system" fn creation_flags(this: This) -> u32 {
     fence(this).flags
 }
 /// Where the value lives (GPU addresses are CPU addresses).
+type WakeAddress = unsafe extern "system" fn(*const std::ffi::c_void);
+type WaitAddress = unsafe extern "system" fn(*const std::ffi::c_void, *const std::ffi::c_void, usize, u32) -> i32;
+
+/// `WaitOnAddress` and `WakeByAddressAll` (Windows 8 and later), looked up
+/// once: a thread may sleep on a fence's value and be woken when it moves
+/// (from LarpCity #4477).
+struct AddressWait {
+    wake: Option<WakeAddress>,
+    wait: Option<WaitAddress>,
+}
+
+fn address_wait() -> &'static AddressWait {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    static API: std::sync::OnceLock<AddressWait> = std::sync::OnceLock::new();
+    API.get_or_init(|| {
+        let name: Vec<u16> = "api-ms-win-core-synch-l1-2-0.dll\0".encode_utf16().collect();
+        // SAFETY: NUL-terminated names; a loaded API set stays loaded.
+        unsafe {
+            let mut module = GetModuleHandleW(name.as_ptr());
+            if module.is_null() {
+                module = LoadLibraryW(name.as_ptr());
+            }
+            if module.is_null() {
+                return AddressWait { wake: None, wait: None };
+            }
+            type Procedure = unsafe extern "system" fn() -> isize;
+            AddressWait {
+                wake: GetProcAddress(module, c"WakeByAddressAll".as_ptr().cast())
+                    .map(|p| std::mem::transmute::<Procedure, WakeAddress>(p)),
+                wait: GetProcAddress(module, c"WaitOnAddress".as_ptr().cast())
+                    .map(|p| std::mem::transmute::<Procedure, WaitAddress>(p)),
+            }
+        }
+    })
+}
+
+/// Wakes every thread asleep on `addr` ([`wait_on_address`]).
+pub(crate) fn wake_address(addr: *const std::ffi::c_void) {
+    if let Some(wake) = address_wait().wake {
+        // SAFETY: the address is only a key for the threads asleep on it.
+        unsafe { wake(addr) };
+    }
+}
+
+/// Sleeps until the `size` bytes at `addr` differ from those at `cmp`, a
+/// wake, or `timeout_ms`; true if woken. Without the API, sleeps the timeout.
+///
+/// # Safety
+/// `addr` and `cmp` must be readable and aligned for `size` (1, 2, 4 or 8)
+/// bytes for the whole call.
+pub unsafe fn wait_on_address(addr: *const std::ffi::c_void, cmp: *const std::ffi::c_void, size: usize, timeout_ms: u32) -> bool {
+    if let Some(wait) = address_wait().wait {
+        // SAFETY: forwarded from the caller.
+        unsafe { wait(addr, cmp, size, timeout_ms) != 0 }
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(timeout_ms)));
+        false
+    }
+}
+
+/// Whether the title's fence wait sleeps on the value instead of its own
+/// wait (`LARP_OPT_FENCE_WAIT`, on unless `0` or `off`).
+pub fn opt_fence_wait() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_OPT_FENCE_WAIT").map_or(true, |v| !matches!(v.trim(), "0" | "off" | "OFF"));
+        if !on {
+            tracing::info!("title fence wait: LARP_OPT_FENCE_WAIT off, the title's own wait is kept");
+        }
+        on
+    })
+}
+
 extern "system" fn gpu_address(this: This) -> u64 {
     (&raw const fence(this).value) as u64
 }
