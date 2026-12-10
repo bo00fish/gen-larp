@@ -1043,7 +1043,11 @@ fn show(s: &State) {
             let selected = i == at;
             let label = name(opt).to_owned();
             if opt.def.at_launch() {
-                return Item { label, value: opt.text(opt.running), fixed: true, ..Item::default() };
+                // The resolution this run renders at is the launcher's (LARP_RESOLUTION),
+                // not the title's own figure, which stays its console size.
+                let run = (opt.def.key == "resolution").then(|| std::env::var("LARP_RESOLUTION").ok()).flatten();
+                let value = run.unwrap_or_else(|| opt.text(opt.running));
+                return Item { label, value, fixed: true, ..Item::default() };
             }
             match (&opt.env, s.menu.edit.filter(|_| selected)) {
                 (Some((text, _)), _) => Item { label, value: text.clone(), fixed: true, ..Item::default() },

@@ -14,12 +14,13 @@ pub(super) const GROUPS: [(&str, &str); 5] = [
 
 /// Key, group, name, description.
 pub(super) const OPTIONS: &[(&str, u8, &str, &str)] = &[
-    ("resolution", 0, "Resolution", "Output resolution the title renders at (1920x1080 auto-selects Series S so UI never zooms)."),
+    ("resolution", 0, "Resolution", "Output resolution the game renders at, chosen in the launcher. Default: your screen's own resolution."),
     ("frame_rate", 0, "Title Frame-Rate Cap", "Frame-rate cap unlocked up to 240 FPS or Unlimited (synced with engine pacer and F10)."),
     ("upscaler", 0, "Upscaler (DLSS / DLSS 5 / FSR)", "NVIDIA DLSS, DLSS 5 (uses runtime\\dlss5 swapper folder if present, else 310.9 Transformer), AMD FSR, or Off."),
     ("upscaler_mode", 0, "Upscaler Mode", "Internal render scale: DLAA (100%), Ultra Quality (77%), Quality (67%), Balanced (58%), Performance (50%), Ultra Performance (33%)."),
     ("dlss_preset", 0, "DLSS Model Preset", "DLSS AI model preset: O/N/M (latest Transformer), L/K/J (Transformer), E/F (CNN lightweight)."),
     ("upscaler_sharpening", 0, "Upscaler Sharpening", "Sharpening strength from off to 1.0."),
+    ("ray_reconstruction", 0, "Ray Reconstruction", "DLSS denoises the ray-traced reflections and shadows: cleaner and sharper, a little GPU time."),
     ("frame_generation", 0, "Frame Generation", "Pictures generated between the game's frames: 2x to 4x. 3x and 4x work on RTX 40 cards through the MFG Unlocker, which GEN-LARP always loads."),
     ("frame_generator", 0, "Frame Generator", "Choose NVIDIA DLSS or AMD FSR frame generation."),
     ("reflex", 0, "NVIDIA Reflex", "Minimizes input latency; Boost also keeps GPU clocks locked high."),

@@ -182,8 +182,14 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     c.env_remove("LARP_FRAME_RATE").env_remove("LARP_RESOLUTION").env_remove("FORGE_RENDER_PARENT");
     // The resolution is given at the launch alone (the game makes its
     // window and buffers once): the launcher's choice, else the game's own.
+    // "default" is the native size of the screen the launcher (and so the game) is on, not
+    // the title's console size (3840x2160).
     let larp = crate::config::load_larp(paths);
-    if let Some(size) = larp.get("resolution").filter(|v| v.as_str() != "default") {
+    let chosen = larp.get("resolution").filter(|v| !v.is_empty() && v.as_str() != "default").cloned();
+    let native = || {
+        window_of(std::process::id()).and_then(monitor_of).map(|[l, t, r, b]| format!("{}x{}", r - l, b - t))
+    };
+    if let Some(size) = chosen.or_else(native) {
         c.env("LARP_RESOLUTION", size);
     }
     let set_or_remove = |c: &mut Command, key: &str, value: Option<&str>| {
