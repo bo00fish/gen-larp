@@ -1,0 +1,66 @@
+# Builds GEN-LARP-Setup-<version>.exe: release builds of the launcher and the
+# engine, staged with the runtimes they need, then compiled by Inno Setup.
+#
+#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 [-Version 0.1.0] [-App ..\APP] [-SkipBuild]
+#
+# Runtime files (DLSS, FSR, Streamline, D3D12 Agility SDK, the replacement
+# shaders, the launcher's music) are taken from -App, an installed GEN-LARP
+# folder. Personal files and third-party extras are never staged: logs,
+# study reports, saved state, the Arabic patch and the MFG Unlocker.
+param(
+    [string]$Version = "0.1.0",
+    [string]$App = (Join-Path $PSScriptRoot "..\..\APP"),
+    [string]$VcRuntime = (Join-Path $PSScriptRoot "..\..\..\LARP\APP\bin"),
+    [switch]$SkipBuild
+)
+$ErrorActionPreference = "Stop"
+$root = Resolve-Path (Join-Path $PSScriptRoot "..")
+$App = Resolve-Path $App
+$stage = Join-Path $root "target\dist\GEN-LARP"
+
+if (-not $SkipBuild) {
+    Push-Location $root
+    cargo build --release -p larp -p gen-larp-launcher
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    Pop-Location
+}
+
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+New-Item -ItemType Directory -Force $stage | Out-Null
+
+# The two programs, fresh from the build.
+Copy-Item (Join-Path $root "target\release\GEN-LARP.exe") $stage
+Copy-Item (Join-Path $root "target\release\gen-larp-engine.exe") $stage
+
+# Runtimes and assets from the app folder.
+foreach ($dir in "dlss", "fsr", "streamline", "D3D12", "shader-replace", "licenses", "scripts") {
+    $from = Join-Path $App $dir
+    if (Test-Path $from) { Copy-Item $from (Join-Path $stage $dir) -Recurse }
+}
+New-Item -ItemType Directory -Force (Join-Path $stage "launcher") | Out-Null
+foreach ($f in "game-files.tsv", "menu-music.mp3", "shader-music.mp3") {
+    Copy-Item (Join-Path $App "launcher\$f") (Join-Path $stage "launcher\$f")
+}
+foreach ($f in "SDL3.dll", "controls.example.ini") {
+    $from = Join-Path $App $f
+    if (Test-Path $from) { Copy-Item $from $stage }
+}
+
+# The Microsoft C++ runtime beside the programs (app-local, as LarpCity ships it).
+foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
+    Copy-Item (Join-Path $VcRuntime $f) $stage
+}
+
+# GPL-3.0: the licence and the credits travel with the binaries.
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "LICENSE")
+Copy-Item (Join-Path $root "NOTICE.md") (Join-Path $stage "NOTICE.md")
+
+$iscc = @(
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Inno Setup 6 is not installed (winget install JRSoftware.InnoSetup)" }
+& $iscc "/DAppVersion=$Version" (Join-Path $PSScriptRoot "GEN-LARP.iss")
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+Get-Item (Join-Path $root "target\dist\GEN-LARP-Setup-$Version.exe") | Select-Object FullName, @{n = "MB"; e = { [math]::Round($_.Length / 1MB) } }

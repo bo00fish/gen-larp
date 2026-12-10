@@ -54,8 +54,12 @@ impl Paths {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| root.clone());
         let old_home = local.join("GEN-LARP");
         let new_home = root.parent().map_or_else(|| root.join("USERDATA"), |p| p.join("USERDATA"));
+        // An installed copy (the setup makes `USERDATA` in its own folder)
+        // keeps everything there.
+        let installed = root.join("USERDATA");
         let home = match std::env::var_os("GEN_LARP_HOME") {
             Some(h) if !h.is_empty() => PathBuf::from(h),
+            _ if installed.is_dir() => installed,
             _ if new_home.is_dir() || !old_home.is_dir() => new_home,
             _ => old_home,
         };
