@@ -97,9 +97,13 @@ pub(crate) fn frame() {
                 };
             } else {
                 let left = (*until - now).as_secs() + 1;
-                let line = format!("Starting in {left}…");
                 drop(guard);
-                screen::show_toast(Toast { title: "Benchmark".into(), line, dot: Some(Ink::Warn), ..Toast::default() });
+                screen::show_toast(Toast {
+                    title: format!("Benchmark starts in {left}"),
+                    line: "Play as usual: every frame is measured".into(),
+                    dot: Some(Ink::Warn),
+                    ..Toast::default()
+                });
             }
         }
         Phase::Running { from, length, last, times, presents, shown_second } => {
@@ -114,18 +118,23 @@ pub(crate) fn frame() {
                 b.last = Some(result.clone());
                 b.phase = Phase::Done { hide_at: now + SHOW_RESULT };
                 drop(guard);
-                screen::show_toast(Toast {
-                    title: "Benchmark complete".into(),
-                    line: result.saved.clone(),
-                    dot: Some(Ink::Good),
-                    figures: vec![
-                        (format!("{:.0}", result.avg_fps), "average fps".into()),
-                        (format!("{:.0}", result.low1_fps), "1% low".into()),
-                        (format!("{:.0}", result.low01_fps), "0.1% low".into()),
-                        (format!("{:.0}", result.shown_fps), "shown fps (with FG)".into()),
-                    ],
-                    progress: None,
-                });
+                // One answer first: does it hold a steady 30?
+                let (title, dot) = if result.avg_fps >= 29.5 && result.low1_fps >= 28.0 {
+                    ("Steady 30 FPS", Ink::Good)
+                } else if result.avg_fps >= 28.5 {
+                    ("Almost steady: some dips under 30", Ink::Warn)
+                } else {
+                    ("Under 30 FPS", Ink::Bad)
+                };
+                let mut figures = vec![
+                    (format!("{:.0}", result.avg_fps), "FPS average".into()),
+                    (format!("{:.0}", result.low1_fps), "1% low".into()),
+                    (format!("{:.0} ms", result.worst_ms), "longest frame".into()),
+                ];
+                if result.shown_fps > result.avg_fps * 1.3 {
+                    figures.push((format!("{:.0}", result.shown_fps), "shown with FG".into()));
+                }
+                screen::show_toast(Toast { title: title.into(), line: result.saved.clone(), dot: Some(dot), figures, progress: None });
                 return;
             }
             let second = elapsed.as_secs();
@@ -138,8 +147,8 @@ pub(crate) fn frame() {
                 let dot = if second % 2 == 0 { Ink::Bad } else { Ink::Pink };
                 drop(guard);
                 screen::show_toast(Toast {
-                    title: format!("Benchmark  ·  {left} s left"),
-                    line: format!("Recording every frame  ·  {fps:.0} fps so far"),
+                    title: format!("Benchmark  {fps:.0} FPS"),
+                    line: format!("{left} s left"),
                     dot: Some(dot),
                     figures: Vec::new(),
                     progress: Some(progress),
@@ -167,11 +176,11 @@ fn hello() {
         screen::show_toast_for(
             Toast {
                 title: "GEN-LARP".into(),
-                line: "F10  menu & settings    ·    Quit: the menu's Game tab, or Alt+F10".into(),
+                line: "F10 menu  ·  Alt+F10 quit".into(),
                 dot: Some(Ink::Pink),
                 ..Toast::default()
             },
-            Duration::from_secs(12),
+            Duration::from_secs(6),
         );
     });
 }

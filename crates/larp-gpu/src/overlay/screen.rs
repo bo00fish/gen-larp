@@ -994,6 +994,13 @@ fn paint_toast(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, t: &Toast, under_menu
     }
     fill_round(pm, x, y, tw, th, 24.0 * k, [0.05, 0.04, 0.12, 0.82]);
     stroke_round(pm, x, y, tw, th, 24.0 * k, 1.2 * k, [1.0, 1.0, 1.0, 0.18]);
+    // The launcher's pink-to-cyan line, short, at the card's top inside.
+    if let Some(r) = Rect::from_xywh(x + 32.0 * k, y + 14.0 * k, 48.0 * k, 3.0 * k) {
+        gradient_rect(pm, r, Point::from_xy(x + 32.0 * k, 0.0), Point::from_xy(x + 80.0 * k, 0.0), vec![
+            stop(0.0, ink(Ink::Pink, 1.0)),
+            stop(1.0, ink(Ink::Accent, 1.0)),
+        ]);
+    }
     let pad = 32.0 * k;
     let mut tx = x + pad;
     if let Some(dot) = t.dot {
@@ -1466,10 +1473,10 @@ mod bench_sample {
             hints: vec![("A".into(), "Select".into()), ("B".into(), "Close".into()), ("LB".into(), "RB  Tabs".into())],
         };
         let toast = Toast {
-            title: "Benchmark complete".into(),
+            title: "Steady 30 FPS".into(),
             line: "Saved to latest.txt".into(),
             dot: Some(Ink::Good),
-            figures: vec![("72".into(), "average fps".into()), ("58".into(), "1% low".into()), ("49".into(), "0.1% low".into()), ("141".into(), "shown fps (with FG)".into())],
+            figures: vec![("30".into(), "FPS average".into()), ("29".into(), "1% low".into()), ("41 ms".into(), "longest frame".into())],
             progress: None,
         };
         paint(&mut fonts, 2560, 1440, Some(&screen), None, Anim::REST).unwrap().save_png(&path).unwrap();
