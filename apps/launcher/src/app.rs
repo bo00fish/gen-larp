@@ -493,7 +493,12 @@ impl App {
             let (engine, larp) = (preset.engine(), preset.larp());
             let msg = pick(&format!("Preset applied: {}", preset.name_en), &format!("تم تطبيق: {}", preset.name_ar));
             self.engine.extend(engine);
-            self.larp = larp;
+            // Only what the presets set is replaced: the player's resolution,
+            // frame rate, frame generation, DLSS 5, filter and the rest stay.
+            let set: std::collections::BTreeSet<String> =
+                self.catalog.presets.iter().flat_map(|(_, p)| p.larp().into_keys()).collect();
+            self.larp.retain(|k, _| !set.contains(k));
+            self.larp.extend(larp);
             self.mark_changed();
             self.flush_save();
             self.sound(Sound::Select);

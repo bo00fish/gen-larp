@@ -611,6 +611,13 @@ pub(crate) struct TablePlan {
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
     pub(crate) every_slot: bool,
+    /// The program reads the table's list only at the fixed entries in
+    /// `fixed_bits` (as the translator found them, `HostShader::table_reads`):
+    /// a list built for the stage finds only the words of the entries it
+    /// reads (`crate::draw`'s `State::stand`). False where any entry may be
+    /// read (a place the code computes, a program the host made).
+    pub(crate) lazy: bool,
+    pub(crate) fixed_bits: Vec<u64>,
     /// The constant views in the table the shader reads (`constant_reads`):
     /// dword of the view, end of its reads at fixed offsets, reads at
     /// computed ones. Diagnostics builds.
@@ -665,7 +672,23 @@ impl Plan {
                 let mut halves: Vec<u32> = half_dwords.iter().map(|d| d / 8).collect();
                 halves.sort_unstable();
                 halves.dedup();
+                let (lazy, fixed_bits) = match &host.table_reads {
+                    Some(reads) if !reads.iter().any(|&(s, e)| s == slot && e == larp_shader::emit::EVERY_ENTRY) => {
+                        let mut bits = Vec::new();
+                        for &(_, e) in reads.iter().filter(|r| r.0 == slot) {
+                            let at = e as usize / 64;
+                            if bits.len() <= at {
+                                bits.resize(at + 1, 0u64);
+                            }
+                            bits[at] |= 1 << (e % 64);
+                        }
+                        (true, bits)
+                    }
+                    _ => (false, Vec::new()),
+                };
                 TablePlan {
+                    lazy,
+                    fixed_bits,
                     slot,
                     used,
                     named,

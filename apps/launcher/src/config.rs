@@ -277,7 +277,7 @@ impl Catalog {
                 .collect(),
         }));
         let mut presets: Vec<(String, Preset)> = raw.presets.into_iter().collect();
-        let order = |k: &str| ["low", "mid", "high", "ultra"].iter().position(|o| *o == k).unwrap_or(9);
+        let order = |k: &str| ["low", "mid", "high", "stable", "ultra"].iter().position(|o| *o == k).unwrap_or(9);
         presets.sort_by_key(|(k, _)| order(k));
         Catalog { categories: raw.categories, settings, presets }
     }
@@ -342,7 +342,7 @@ mod tests {
         let c = Catalog::load();
         assert_eq!(c.categories.len(), 6);
         assert!(c.settings.len() > 100);
-        assert_eq!(c.presets.len(), 4);
+        assert_eq!(c.presets.len(), 5);
         assert!(c.settings.iter().all(|s| !s.values.is_empty()), "every setting has values");
     }
 }

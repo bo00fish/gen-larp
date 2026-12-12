@@ -1,5 +1,13 @@
 # Changelog
 
+## GEN-LARP 0.1.11 — Stable preset, smoother trees, faster city
+
+- **Stable preset:** a new launcher preset between High and Ultra for RTX 4070-class cards: Auto console profile, DLSS Quality, full textures, Reflex Boost, trees and objects kept in detail further out. Your resolution, frame rate, frame generation, DLSS 5 and filter are kept. Choosing any preset now keeps your other settings.
+- **Trees fade instead of popping:** pixel shaders that come from the replacement set had no version for the game's dithered fade, so trees coming into or out of detail near the camera were drawn whole and popped in and out. They now fade as on the console.
+- **Less waiting in the city:** the game's threads no longer sleep on the engine's graphics-heap lock for every write they announce (a WPR profile showed 90% of that time was sleeping and waking); the descriptor-record lock is spread over 4096 stripes; the title's fence wait wakes on the fence instead of every millisecond.
+- **Cinematic grade** is drawn at the present over the finished picture, where the game's own grading no longer undoes it.
+- The card's time per pass is written to the log during normal play (`LARP_CARD_TIMES=0` turns it off).
+
 ## GEN-LARP 0.1.10 — DLSS 5 fix
 
 - **DLSS 5 works with every upscaler and console profile:** it used to load only when Upscaler was set to dlss5, so with DLSS or DLAA the F10 DLSS 5 strength did nothing. Now the model loads whenever `nvngx_dlssnr.dll` is in the `dlss5` folder, on Series S and Series X, and **F10 > Picture > DLSS 5 strength** turns it on and off (off leaves it idle).

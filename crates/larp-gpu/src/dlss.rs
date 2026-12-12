@@ -1663,8 +1663,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             // DLSS 5: NVIDIA's neural rendering model on DLSS's picture.
             nr::record(list, state, out, depth, vectors, render, scale, depth_inverted, reset, hdr);
-            // GEN-LARP: the cinematic grade (Genesis), after sharpening.
-            crate::cinematic::record_on_output(list, state, out);
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(

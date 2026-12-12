@@ -488,6 +488,16 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    match &s.table_reads {
+        None => word(&mut out, u32::MAX),
+        Some(reads) => {
+            word(&mut out, reads.len() as u32);
+            for &(slot, entry) in reads {
+                word(&mut out, u32::from(slot));
+                word(&mut out, entry);
+            }
+        }
+    }
     out
 }
 
@@ -573,6 +583,16 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let table_reads = match r.word()? {
+        u32::MAX => None,
+        n => {
+            let mut reads = Vec::with_capacity((n as usize).min(256));
+            for _ in 0..n {
+                reads.push((u8::try_from(r.word()?).ok()?, r.word()?));
+            }
+            Some(reads)
+        }
+    };
     r.0.is_empty().then_some(HostShader {
         stage,
         dxil,
@@ -588,6 +608,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         lds_meetings,
         constant_reads,
         slot_views,
+        table_reads,
     })
 }
 

@@ -564,7 +564,9 @@ pub(crate) fn check_on() -> bool {
 }
 
 fn feed() -> std::sync::MutexGuard<'static, Feed> {
-    FEED.lock().unwrap_or_else(|e| e.into_inner())
+    // Held about a microsecond by every title thread's announcements: spun
+    // for before sleeping (`crate::spunlock`).
+    crate::spunlock::lock(&FEED)
 }
 
 /// Releases idle upload arenas of the feed and of its shards ([`shards`]).

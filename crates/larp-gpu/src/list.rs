@@ -144,15 +144,222 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
+#[track_caller]
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
+    let sampled = recording_times::sample();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
     f(list, &mut state.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(began) = sampled {
+        recording_times::add(began, std::panic::Location::caller());
+    }
     #[cfg(feature = "diagnostics")]
     crate::copystat::recorded(started);
+}
+
+/// With the card's times (`LARP_CARD_TIMES`): the time the title's list
+/// calls spend in the layer on its recording threads, one call in
+/// [`recording_times::EVERY`] timed and counted for all of them, so the
+/// frame line says how much of the title's recording is the layer's.
+pub(crate) mod recording_times {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::panic::Location;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    /// Per place in the layer that took a timed call (the caller of
+    /// `with_state`): its time and calls, one map a thread.
+    type Places = HashMap<&'static Location<'static>, (u64, u64)>;
+    static THREADS: Mutex<Vec<Arc<Mutex<Places>>>> = Mutex::new(Vec::new());
+
+    pub(crate) const EVERY: u32 = 8;
+    static NS: AtomicU64 = AtomicU64::new(0);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static NEXT: Cell<u32> = const { Cell::new(0) };
+        /// The call on this thread now is one timed: its zones are too.
+        static SAMPLED: Cell<bool> = const { Cell::new(false) };
+        static MINE: Arc<Mutex<Places>> = {
+            let mine = Arc::new(Mutex::new(Places::new()));
+            THREADS.lock().unwrap_or_else(|e| e.into_inner()).push(mine.clone());
+            mine
+        };
+    }
+
+    /// Whether this call is one timed: its start.
+    #[inline]
+    pub(crate) fn sample() -> Option<Instant> {
+        if !crate::cardzones::times() {
+            return None;
+        }
+        let n = NEXT.with(|c| {
+            let n = c.get().wrapping_add(1);
+            c.set(n);
+            n
+        });
+        let sampled = n.is_multiple_of(EVERY);
+        SAMPLED.set(sampled);
+        sampled.then(Instant::now)
+    }
+
+    /// Parts of a draw's or dispatch's work in the layer, timed inside the
+    /// calls timed ([`zone`]).
+    #[derive(Clone, Copy)]
+    pub(crate) enum Zone {
+        /// `State::bind` whole.
+        Bind,
+        /// Of a stage: its tables' lists or samplers.
+        Tables,
+        /// Of a stage: title memory by address.
+        Memory,
+        /// Of a stage: the words of its user data.
+        UserData,
+        /// Of a stage: its root views and what follows.
+        RootViews,
+        /// A draw's vertex and index buffers.
+        Inputs,
+        /// A draw's targets.
+        Targets,
+        /// The host list's draw or dispatch call (the driver).
+        Issue,
+        /// Of the tables: before the first table (counts, live state).
+        TablesStart,
+        /// Of the tables: lists built (a new fill), whole.
+        TablesBuild,
+        /// Of a build: the entries' records read and their words found.
+        TablesEntries,
+        /// Of the tables: a list's work after it stands or was built
+        /// (entries found later, owed work).
+        TablesStanding,
+        /// Of the tables: the stage's own lists, lists copied, its view.
+        TablesTail,
+        /// Of the tables: tables of samplers, without lists.
+        TablesSamplers,
+        /// Of a build's entries: the records read (the stripes' check).
+        EntryRecords,
+        /// Of a build's entries: those named by their bytes' place.
+        EntryBytes,
+        /// Of a build's entries: those found by `list_entry`.
+        EntryFound,
+        /// Of the tables: the twins of halves and the viewed entries.
+        TablesTwins,
+    }
+    const ZONE_NAMES: [&str; 18] = [
+        "bind (whole)",
+        "tables",
+        "memory",
+        "user data",
+        "root views",
+        "vertex/index buffers",
+        "targets",
+        "the driver's draw call",
+        "tables: start",
+        "tables: lists built",
+        "tables: builds' entries",
+        "tables: standing lists' work",
+        "tables: own lists and copies",
+        "tables: samplers",
+        "entries: records read",
+        "entries: by bytes' place",
+        "entries: found (list_entry)",
+        "tables: twins and viewed",
+    ];
+    static ZONES: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+
+    pub(crate) struct ZoneGuard(Zone, Instant);
+    impl Drop for ZoneGuard {
+        fn drop(&mut self) {
+            ZONES[self.0 as usize].fetch_add(self.1.elapsed().as_nanos() as u64 * u64::from(EVERY), Relaxed);
+        }
+    }
+
+    /// Times `z` until the guard drops, in a call being timed.
+    #[inline]
+    pub(crate) fn zone(z: Zone) -> Option<ZoneGuard> {
+        SAMPLED.get().then(|| ZoneGuard(z, Instant::now()))
+    }
+
+    /// A timed call that began at `began` ended now; `at` took it.
+    pub(crate) fn add(began: Instant, at: &'static Location<'static>) {
+        SAMPLED.set(false);
+        let ns = began.elapsed().as_nanos() as u64 * u64::from(EVERY);
+        NS.fetch_add(ns, Relaxed);
+        CALLS.fetch_add(u64::from(EVERY), Relaxed);
+        MINE.with(|m| {
+            let mut m = m.lock().unwrap_or_else(|e| e.into_inner());
+            let e = m.entry(at).or_default();
+            e.0 += ns;
+            e.1 += u64::from(EVERY);
+        });
+    }
+
+    /// The places' times since the last report, all threads', heaviest
+    /// first.
+    fn places() -> Vec<(&'static Location<'static>, u64, u64)> {
+        let mut all: HashMap<&'static Location<'static>, (u64, u64)> = HashMap::new();
+        for t in THREADS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            for (at, (ns, calls)) in t.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+                let e = all.entry(at).or_default();
+                e.0 += ns;
+                e.1 += calls;
+            }
+        }
+        let mut all: Vec<_> = all.into_iter().map(|(at, (ns, calls))| (at, ns, calls)).collect();
+        all.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        all
+    }
+
+    /// Per frame since the last report: the layer's time in the title's
+    /// list calls (threads added up) and the calls.
+    pub(crate) fn take(frames: f64) -> (f64, f64) {
+        (NS.swap(0, Relaxed) as f64 / 1e6 / frames, CALLS.swap(0, Relaxed) as f64 / frames)
+    }
+
+    pub(crate) fn report(frames: f64) {
+        if !crate::cardzones::times() || frames <= 0.0 {
+            return;
+        }
+        let (ms, calls) = take(frames);
+        tracing::info!(
+            "the title's list calls in the layer (LARP_CARD_TIMES), per frame over {frames:.0} frames: {ms:.2} ms, \
+             threads added up, in {calls:.0} calls ({:.2} us a call; one in {EVERY} timed)",
+            if calls > 0.0 { ms * 1e3 / calls } else { 0.0 }
+        );
+        let places = places();
+        let shown: Vec<String> = places
+            .iter()
+            .take(16)
+            .map(|(at, ns, calls)| {
+                let file = at.file().rsplit(['/', '\\']).next().unwrap_or(at.file());
+                format!(
+                    "{file}:{} {:.2} ms in {:.0} calls ({:.2} us)",
+                    at.line(),
+                    *ns as f64 / 1e6 / frames,
+                    *calls as f64 / frames,
+                    if *calls > 0 { *ns as f64 / 1e3 / *calls as f64 } else { 0.0 }
+                )
+            })
+            .collect();
+        let zones: Vec<String> = ZONES
+            .iter()
+            .zip(ZONE_NAMES)
+            .map(|(z, name)| format!("{name} {:.2}", z.swap(0, Relaxed) as f64 / 1e6 / frames))
+            .collect();
+        tracing::info!(
+            "the title's draws and dispatches in the layer by part (LARP_CARD_TIMES), ms a frame, threads added up: {}",
+            zones.join("; ")
+        );
+        tracing::info!(
+            "the title's list calls in the layer by the layer's place that took them (LARP_CARD_TIMES), per frame, \
+             heaviest first: {}",
+            shown.join("; ")
+        );
+    }
 }
 
 /// The submission of `lists` has run: each gives its descriptor tables'

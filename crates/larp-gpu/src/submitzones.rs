@@ -11,12 +11,21 @@
 //! with it, and the stage goes on after it: zones end in the order they
 //! began.
 //! A reader of the trace finds the frames by "the title's present".
+//!
+//! With the card's times (`LARP_CARD_TIMES`, any build) each place's own
+//! time is also summed, the time of the places entered inside it left out,
+//! and printed behind the frame line ([`report`]): where the title's
+//! `ExecuteCommandLists` spends the time the card stands without work.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Instant;
+
 use larp_tracy::Zone;
 
 /// A place or stage that has a zone.
 #[derive(Clone, Copy)]
+#[repr(u8)]
 pub(crate) enum Place {
     // `Host::submit`, stage by stage.
     /// Waiting for the submission lock.
@@ -87,6 +96,69 @@ pub(crate) enum Kind {
 thread_local! {
     /// The zone of the stage this thread is in.
     static STAGE: RefCell<Option<Zone>> = const { RefCell::new(None) };
+    /// With the card's times (`LARP_CARD_TIMES`): the place or stage this
+    /// thread is in and since when ([`timed`]).
+    static TIMED: Cell<Option<(u8, Instant)>> = const { Cell::new(None) };
+}
+
+/// The places, as many as [`Place`] has.
+const PLACES: usize = Place::FrameWait as usize + 1;
+
+/// The names of the places in the log, in [`Place`]'s order.
+const NAMES: [&str; PLACES] = [
+    "lock", "plan", "late_blocked", "sweep", "make_waiting", "write-watch asking", "steps (copies, refreshes, fills)",
+    "preludes", "flushes", "snapshots", "pieces_send", "texture_send", "small_send", "card_before", "execute and signal",
+    "after the send", "waited-for submission", "the title's ExecuteCommandLists (outside the above)", "join the line",
+    "wait under 256 lists", "land: lists reset", "release_held", "the title's present (outside the above)",
+    "the title's Signal", "the title's Wait", "frame event wait",
+];
+
+/// Per place since the last report, its own time (not that of the places
+/// entered inside it) in nanoseconds, summed over threads; and the times
+/// it was entered.
+static SUMS: [[AtomicU64; 2]; PLACES] = [const { [AtomicU64::new(0), AtomicU64::new(0)] }; PLACES];
+
+/// Whether the places' times are summed: with the card's times.
+fn timed() -> bool {
+    crate::cardzones::times()
+}
+
+/// This thread leaves the place it is in now: its time goes to its sum.
+/// What it was, to be gone on with later.
+fn leave(now: Instant) -> Option<u8> {
+    let (place, since) = TIMED.with(Cell::take)?;
+    SUMS[usize::from(place)][0].fetch_add(now.duration_since(since).as_nanos() as u64, Relaxed);
+    Some(place)
+}
+
+/// This thread is in `place` from `now`.
+fn arrive(place: Option<u8>, now: Instant, counted: bool) {
+    if let (Some(p), true) = (place, counted) {
+        SUMS[usize::from(p)][1].fetch_add(1, Relaxed);
+    }
+    TIMED.with(|t| t.set(place.map(|p| (p, now))));
+}
+
+/// With the card's times, behind the frame line: per frame, each place's
+/// own time and how often it was entered, the heaviest first.
+pub(crate) fn report(frames: f64) {
+    if !timed() || frames <= 0.0 {
+        return;
+    }
+    let mut rows: Vec<(f64, f64, &str)> = SUMS
+        .iter()
+        .zip(NAMES)
+        .map(|(s, name)| (s[0].swap(0, Relaxed) as f64 / 1e6 / frames, s[1].swap(0, Relaxed) as f64 / frames, name))
+        .filter(|r| r.0 >= 0.005)
+        .collect();
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let all: f64 = rows.iter().map(|r| r.0).sum();
+    let rows: Vec<String> = rows.iter().map(|(ms, n, name)| format!("{name} {ms:.2} ({n:.1})")).collect();
+    tracing::info!(
+        "the submit path's places by their own time (LARP_CARD_TIMES), ms a frame over {frames:.0} frames, threads \
+         added up ({all:.2} ms in all; times entered a frame): {}",
+        rows.join("; ")
+    );
 }
 
 fn of(place: Place) -> Zone {
@@ -129,30 +201,51 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
+    /// With the card's times: the place this thread was in before.
+    timed_outer: Option<Option<u8>>,
+}
+
+/// Leaves the place this thread is in for `place` (the card's times).
+fn timed_enter(place: Place) -> Option<Option<u8>> {
+    if !timed() {
+        return None;
+    }
+    let now = Instant::now();
+    let outer = leave(now);
+    arrive(Some(place as u8), now, true);
+    Some(outer)
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
+    let timed_outer = timed_enter(place);
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, timed_outer };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, timed_outer }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
+    let timed_outer = timed_enter(Place::Lock);
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, timed_outer };
     }
     let zone = larp_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, timed_outer }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        if let Some(outer) = self.timed_outer.take() {
+            // Its last stage ends; the place it interrupted goes on.
+            let now = Instant::now();
+            leave(now);
+            arrive(outer, now, false);
+        }
         if !larp_tracy::ON {
             return;
         }
@@ -167,6 +260,11 @@ impl Drop for Opened {
 
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
+    if timed() && TIMED.with(Cell::get).is_some() {
+        let now = Instant::now();
+        leave(now);
+        arrive(Some(place as u8), now, true);
+    }
     if !larp_tracy::ON {
         return;
     }
@@ -192,4 +290,35 @@ pub(crate) fn within(kind: Kind) -> Zone {
 pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
     let _host = within(Kind::Host);
     f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_inside_another_takes_its_time_out_of_it() {
+        let (outer, inner) = (Place::Sync as usize, Place::After as usize);
+        let before = [SUMS[outer][0].load(Relaxed), SUMS[inner][0].load(Relaxed)];
+        let t0 = Instant::now();
+        arrive(Some(outer as u8), t0, true);
+        let t1 = t0 + std::time::Duration::from_millis(3);
+        let was = leave(t1);
+        assert_eq!(was, Some(outer as u8));
+        arrive(Some(inner as u8), t1, true);
+        let t2 = t1 + std::time::Duration::from_millis(5);
+        leave(t2);
+        arrive(was, t2, false);
+        leave(t2 + std::time::Duration::from_millis(1));
+        assert_eq!(SUMS[outer][0].load(Relaxed) - before[0], 4_000_000);
+        assert_eq!(SUMS[inner][0].load(Relaxed) - before[1], 5_000_000);
+        assert_eq!(TIMED.with(Cell::get), None);
+    }
+
+    #[test]
+    fn every_place_has_a_name() {
+        assert_eq!(NAMES.len(), PLACES);
+        assert_eq!(NAMES[Place::Steps as usize], "steps (copies, refreshes, fills)");
+        assert_eq!(NAMES[Place::FrameWait as usize], "frame event wait");
+    }
 }

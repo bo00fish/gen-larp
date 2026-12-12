@@ -291,6 +291,12 @@ fn fsr_version() -> String {
     })
 }
 
+/// Whether DLSS frame generation is asked for (it needs Reflex on,
+/// `crate::reflex`).
+pub(crate) fn dlss_asked() -> bool {
+    chosen() == Generator::Dlss && asked() > 0
+}
+
 /// What was asked for.
 fn asked() -> u32 {
     ASKED.load(Relaxed)
@@ -469,7 +475,10 @@ struct Inputs {
 }
 
 /// A slot with no references outside the pool is safe to write again.
-const COPY_SLOTS: usize = 6;
+/// Sized with headroom for record-ahead lists, submitted inputs and the
+/// pacer's and Streamline's holds: with 6, a frame found none free and went
+/// without generated frames, an uneven step on screen (VODKA v0.5.2, #156).
+const COPY_SLOTS: usize = 12;
 static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1647,12 +1656,15 @@ fn streamline_frame(
     // before its interface planes and our panel go over it (a copy where it
     // has the window's size, drawn stretched where not). With it DLSS-G
     // leaves the interface and the panel out of what it moves.
-    let hudless: Option<ID3D12Resource> = if size == window {
+    // The cinematic grade goes on the hud-less picture too, so that what
+    // DLSS-G compares matches what is shown.
+    let grade = crate::cinematic::at_present();
+    let hudless: Option<ID3D12Resource> = if size == window && grade == 0 {
         p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
     } else {
         sl_stretched(p, window, format)
     };
-    let stretch = size != window;
+    let stretch = size != window || grade != 0;
     let mut tagged = false;
     let ran = p.run(host, |list| {
         // SAFETY: an open list of ours; the title's picture read where its
@@ -1664,12 +1676,10 @@ fn streamline_frame(
                     let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
                     crate::barriers::record_textures(list, &read);
                     list.ResourceBarrier(&[transition(kept, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
-                    if size[0] > window[0] || size[1] > window[1] {
-                        // Shrunk to the monitor: the same area filter as the shown picture.
-                        crate::planes::record_scaled(host, list, kept, window, format, &shown.texture, format);
-                    } else {
-                        crate::planes::record(host, list, kept, window, format, &shown.texture, format, false);
-                    }
+                    // Shrunk to the monitor with the area filter where bigger,
+                    // graded as the shown picture is.
+                    let scaled = size[0] > window[0] || size[1] > window[1];
+                    crate::planes::record_scene(host, list, kept, window, format, &shown.texture, format, scaled, grade);
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
                 } else {

@@ -214,6 +214,14 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     set_or_remove(&mut c, "LARP_PERF_OVERLAY", (opt(eng, "benchmarkOverlay", "off") == "on").then_some("1"));
     set_or_remove(&mut c, "GENESIS_DRED", (opt(eng, "dred", "off") == "on").then_some("1"));
     set_or_remove(&mut c, "LARP_HDR", (opt(eng, "hdrOutput", "off") == "on").then_some("1"));
+    // The card's time by what ran, and the title's waits for it, with each
+    // frame line of the log: what the frame-rate work reads from everyday
+    // play, so no run is needed for it. Timestamps the card takes anyway at
+    // each change of targets; nothing waits for them. LARP_CARD_TIMES=0 set
+    // before the launcher turns it off.
+    if std::env::var_os("LARP_CARD_TIMES").is_none() {
+        c.env("LARP_CARD_TIMES", "1");
+    }
     c.env("LARP_PROMPTS", opt(eng, "buttonPrompts", "auto"));
     c.env("LARP_DS_TRIGGERS", if opt(eng, "dsTriggers", "on") == "on" { "1" } else { "0" });
     c.env("LARP_TRAINER", if opt(eng, "trainer", "on") == "on" { "1" } else { "0" });

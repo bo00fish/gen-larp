@@ -45,6 +45,12 @@ struct FenceDesc {
     compare: usize,
 }
 
+/// The safety net of the wait's `WaitOnAddress`: `larp_gpu::fence::set`
+/// wakes waiters the moment it sets the value, so a 1 ms time-out only woke
+/// the title's thread every millisecond of a 20-50 ms wait for nothing
+/// (LarpCity #5602, VODKA v0.5.1).
+const FENCE_WAIT_TIMEOUT_MS: u32 = 25;
+
 /// The title's comparison: reached unless `observed - expected` has bit 55 set.
 fn fence_reached(observed: u64, expected: u64) -> bool {
     observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
@@ -99,7 +105,7 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
     }
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` a local u64.
-        let woken = unsafe { larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1) };
+        let woken = unsafe { larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, FENCE_WAIT_TIMEOUT_MS) };
         observed = value.load(Ordering::Acquire);
         if observed == u64::MAX {
             return fallback();

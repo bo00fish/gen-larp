@@ -1152,25 +1152,53 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
+/// The texture threads that read and detile events' bytes
+/// (`LARP_TEXTURE_THREADS`, 1 to 8; 3 unless set). One thread fell behind
+/// where the title streams in (driving through the city): the drain then
+/// read and detiled what it had not reached on the submitting thread,
+/// up to 12 ms a frame with the card standing idle. Each upload is read by
+/// one reader ([`read_late`]'s states), whichever thread takes it.
+fn texture_threads() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| threads_from(std::env::var("LARP_TEXTURE_THREADS").ok().as_deref()))
+}
+
+/// [`texture_threads`] from the variable's value.
+fn threads_from(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(3, |n| n.clamp(1, 8))
+}
+
+/// Hands `late` to the texture threads, started at the first one. Without
+/// them the drain reads it.
 fn send_late(late: &Arc<Late>) {
     static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
     let thread = THREAD.get_or_init(|| {
         let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
-            }
-        };
-        match std::thread::Builder::new().name("larp-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
+        let receive = Arc::new(Mutex::new(receive));
+        let wanted = texture_threads();
+        let mut started = 0;
+        for i in 0..wanted {
+            let receive = receive.clone();
+            let work = move || {
+                crate::host::frame_thread();
+                loop {
+                    // The lock is held only to take the next one.
+                    let next = receive.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(late) = next else { return };
+                    read_late(&late, false);
+                }
+            };
+            match std::thread::Builder::new().name(format!("larp-textures-{i}")).spawn(work) {
+                Ok(_) => started += 1,
+                Err(e) => tracing::warn!("texture events: texture thread {i} not started: {e}"),
             }
         }
+        tracing::info!(started, wanted, "texture events: threads that read and detile the textures' bytes (LARP_TEXTURE_THREADS)");
+        if started == 0 {
+            tracing::warn!("texture events: no texture thread, the drains read the textures' bytes");
+            return None;
+        }
+        Some(Mutex::new(send))
     });
     if let Some(send) = thread {
         let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
@@ -3990,7 +4018,10 @@ pub(crate) fn take() -> Option<Drained> {
         match taken {
             Ok(taken) => break taken?,
             Err(unread) => {
-                for late in &unread {
+                // From the back: the texture threads take them from the
+                // front, so the drain reads beside them and does not wait
+                // behind each one they are in.
+                for late in unread.iter().rev() {
                     read_late(late, true);
                 }
             }
@@ -5266,5 +5297,20 @@ mod filled_tests {
         assert_eq!(shown_from_levels(2, 11, 12), 11);
         // Past the host texture's levels: as before.
         assert_eq!(shown_from_levels(2, 12, 12), 2);
+    }
+}
+
+#[cfg(test)]
+mod texture_thread_tests {
+    use super::threads_from;
+
+    #[test]
+    fn texture_threads_default_to_three_and_stay_in_bounds() {
+        assert_eq!(threads_from(None), 3);
+        assert_eq!(threads_from(Some("1")), 1);
+        assert_eq!(threads_from(Some(" 5 ")), 5);
+        assert_eq!(threads_from(Some("0")), 1);
+        assert_eq!(threads_from(Some("64")), 8);
+        assert_eq!(threads_from(Some("many")), 3);
     }
 }

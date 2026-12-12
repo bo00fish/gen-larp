@@ -76,9 +76,59 @@ float4 area(Corner c, float2 step) {
     }
     return weights > 0.0 ? sum / weights : plane.SampleLevel(stretch, c.uv, 0);
 }
+// GEN-LARP: the cinematic grade (flags bits 3-4: 1 filmic, 2 vivid, 3
+// photoreal) on the finished picture as it is shown (display-referred SDR),
+// after the title's own tone mapping and grading.
+float gluma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float3 gvibrance(float3 c, float amount) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    float l = gluma(c);
+    return max(lerp(float3(l, l, l), c, 1.0 + (amount - 1.0) * (1.0 - (mx - mn))), 0.0);
+}
+float3 gtone(float3 c, float contrast) {
+    float l = gluma(c);
+    float s = l * l * (3.0 - 2.0 * l);
+    float l2 = saturate(lerp(l, s, contrast));
+    return c * (l2 / max(l, 1e-4));
+}
+float3 grade(float3 c, uint mode, Corner k, float2 step) {
+    float3 n0 = plane.SampleLevel(stretch, k.uv + float2(-2.0, 0.0) * step, 0).rgb;
+    float3 n1 = plane.SampleLevel(stretch, k.uv + float2( 2.0, 0.0) * step, 0).rgb;
+    float3 n2 = plane.SampleLevel(stretch, k.uv + float2(0.0, -2.0) * step, 0).rgb;
+    float3 n3 = plane.SampleLevel(stretch, k.uv + float2(0.0,  2.0) * step, 0).rgb;
+    float3 blur = (n0 + n1 + n2 + n3) * 0.25;
+    float l = gluma(c);
+    // No added detail in bright sky and fog (halos) or the deepest shadows (noise).
+    float mask = saturate((0.85 - l) * 5.0) * saturate(l * 10.0);
+    float3 detail = clamp(c - blur, -0.05, 0.05) * mask;
+    if (mode == 1u) {
+        // Filmic: a soft cinema curve, clean detail, gentle colour.
+        c = c + detail * 0.35;
+        c = gtone(c, 0.22);
+        c = gvibrance(c, 1.10);
+    } else if (mode == 2u) {
+        // Vivid: deeper contrast, rich colour, warm Vice light.
+        c = c + detail * 0.40;
+        c = gtone(c, 0.30);
+        c *= float3(1.03, 1.00, 0.97);
+        c = gvibrance(c, 1.28);
+    } else {
+        // Photoreal: crisp detail, neutral balance, cool shadows and warm light.
+        c = c + detail * 0.55;
+        c = gtone(c, 0.26);
+        c *= lerp(float3(0.97, 0.99, 1.03), float3(1.03, 1.01, 0.97), saturate(gluma(c) * 1.5));
+        c = gvibrance(c, 1.15);
+    }
+    return saturate(c);
+}
 float4 texel(Corner c) : SV_Target {
     float2 step = float2(abs(ddx(c.uv.x)), abs(ddy(c.uv.y)));
     float4 col = ((flags & 4u) != 0u) ? area(c, step) : plane.Sample(stretch, c.uv);
+    uint mode = (flags >> 3) & 3u;
+    if (mode != 0u) {
+        col.rgb = grade(col.rgb, mode, c, step);
+    }
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
         float alpha = saturate(col.a);
@@ -285,15 +335,15 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
-    draw(host, list, back, size, format, plane, viewed, blend, false)
+    draw(host, list, back, size, format, plane, viewed, blend, 0)
 }
 
-/// GEN-LARP: the scene, bigger than `back`, drawn into all of it (not
-/// blended) with an exact area filter: the picture the title renders at its
-/// full size, scaled to the monitor by us rather than stretched by the
-/// system's compositor (which keeps a window bigger than its monitor out of
-/// independent flip, and so out of variable refresh: seen as stutter).
-pub(crate) fn record_scaled(
+/// GEN-LARP: the title's finished picture `scene` drawn into all of `back`
+/// (not blended): scaled to it with the area filter when bigger (`scaled`),
+/// and graded with the cinematic grade `grade` (1 filmic, 2 vivid, 3
+/// photoreal; 0 none).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_scene(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
     back: &ID3D12Resource,
@@ -301,8 +351,10 @@ pub(crate) fn record_scaled(
     format: DXGI_FORMAT,
     scene: &ID3D12Resource,
     viewed: DXGI_FORMAT,
+    scaled: bool,
+    grade: u32,
 ) -> bool {
-    draw(host, list, back, size, format, scene, viewed, false, true)
+    draw(host, list, back, size, format, scene, viewed, false, u32::from(scaled) * 4 | (grade.min(3) << 3))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -315,7 +367,7 @@ fn draw(
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
     blend: bool,
-    scaled: bool,
+    extra: u32,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
@@ -342,7 +394,7 @@ fn draw(
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
         let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
-        let flags = if scaled { flags | 4 } else { flags };
+        let flags = flags | extra;
         let constants = [crate::hdr::paper_white().to_bits(), flags];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);

@@ -13955,6 +13955,9 @@ impl Host {
         // variable refresh. Not while FSR's generation presents it itself.
         let out @ [out_w, out_h] = if crate::dlssfg::layer_presents() { size } else { fit_monitor(p.hwnd, size) };
         let scaled = out != size;
+        // The cinematic grade, drawn with the picture (`planes::record_scene`).
+        let grade = crate::cinematic::at_present();
+        let drawn_scene = scaled || grade != 0;
         if (p.width, p.height, p.format) != (out_w, out_h, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
@@ -14044,7 +14047,7 @@ impl Host {
             crate::cardzones::layer(list, false, "layer: the present's copy");
             let (mut read, mut unread) = crate::barriers::bracket(
                 shown,
-                if scaled { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE },
+                if drawn_scene { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE },
             );
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -14063,9 +14066,9 @@ impl Host {
                     *state = next;
                 }
             };
-            if scaled {
+            if drawn_scene {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                if !crate::planes::record_scaled(self, list, &back, out, format, texture, format) {
+                if !crate::planes::record_scene(self, list, &back, out, format, texture, format, scaled, grade) {
                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if !ONCE.swap(true, Ordering::Relaxed) {
                         tracing::warn!("present: the picture could not be scaled to the monitor (said once)");
@@ -14083,7 +14086,7 @@ impl Host {
             }
             let capture = crate::capture::wanted(frame)
                 .then(|| {
-                    if scaled || (drawn && !crate::capture::scene_only()) {
+                    if drawn_scene || (drawn && !crate::capture::scene_only()) {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         crate::capture::read_back(&self.device, list, &back)
                     } else {
@@ -14104,7 +14107,7 @@ impl Host {
                 None
             };
             #[cfg(feature = "diagnostics")]
-            let probe = if slot.is_some() || scaled { None } else { crate::capture::probe(&self.device, list, texture) };
+            let probe = if slot.is_some() || drawn_scene { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
@@ -15339,11 +15342,15 @@ fn fit_aspect(mw: i32, mh: i32, sw: u32, sh: u32) -> (i32, i32, i32, i32) {
 }
 
 /// GEN-LARP: `size` fitted to the monitor of `hwnd` (its aspect kept) when it
-/// is bigger than the monitor, else `size`. `LARP_NO_DOWNSCALE=1`: always `size`.
+/// is bigger than the monitor, else `size`. Only with `LARP_DOWNSCALE=1`:
+/// by default the picture keeps its size, since DLSS frame generation given
+/// motion vectors bigger than its back buffer left more ghosting on moving
+/// detail (tires, hair, shadows; seen 2026-12-11), and the stutter seen at
+/// 2560x1440 on a 1080p monitor came from elsewhere.
 fn fit_monitor(hwnd: HWND, size: [u32; 2]) -> [u32; 2] {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    if *OFF.get_or_init(|| {
-        std::env::var("LARP_NO_DOWNSCALE")
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| {
+        std::env::var("LARP_DOWNSCALE")
             .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
     }) || hwnd.0.is_null()
     {

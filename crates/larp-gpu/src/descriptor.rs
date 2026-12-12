@@ -1199,15 +1199,24 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// stores it reads the record before or after, never a mix.
 #[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
-const STRIPES: usize = 64;
+///
+/// A stripe covers a run of 32 slots (1 KiB) of one heap, by a hash of the
+/// run: a table's entries, read together at a bind, share one line, and
+/// the runs the layer writes records into (the title's view making) share
+/// lines with the runs the binds read only by chance. (By slot, every 64th
+/// slot shared a line: each entry a bind read was a line the title's view
+/// making had just written, a miss from another core at every entry.)
+const STRIPES: usize = 4096;
+const STRIPE_BITS: u32 = 12;
 static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
 /// A stripe's word: the writes under way below this, the writes done in
 /// units of it.
 const STRIPE_DONE: u64 = 1 << 16;
 
-/// The stripe of the record at `handle`: by its 32-byte slot.
+/// The stripe of the record at `handle`: by its run of 32 slots.
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
-    &STRIPE[(handle >> 5) as usize % STRIPES].0
+    let run = handle >> 10;
+    &STRIPE[(run.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - STRIPE_BITS)) as usize].0
 }
 
 /// A write of the record at a handle under way ([`writing`]).

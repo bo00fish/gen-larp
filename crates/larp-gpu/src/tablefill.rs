@@ -391,6 +391,10 @@ pub(crate) enum N {
     Carries,
     Carried,
     CarriesInPlace,
+    /// Entries a build left unfound (no stage that read the list reads
+    /// them), and those found later for a stage that reads them.
+    Unfound,
+    Completed,
     /// Diagnostics builds' check: carried entries
     /// whose word was found again as a build finds it, and those found
     /// another.
@@ -491,7 +495,8 @@ fn text(v: &[f64; COUNTS]) -> String {
          entries' work owed again (a write lock on an object opened); {:.1} lists copied forward into a bind's scratch \
          chunk; {:.1} draws or dispatches dropped for a table nothing described; {:.1} fills whose layout has +10 or +12 \
          set; {:.0} transient lists built from the list of the fill before at their root slot, {:.0} entries carried \
-         from it, {:.0} of those lists in its place (no word changed); root arguments at a bind, sent and not sent as \
+         from it, {:.0} of those lists in its place (no word changed); {:.0} entries left unfound at a build (their \
+         stage does not read them), {:.0} found later for a stage that reads them; root arguments at a bind, sent and not sent as \
          the host list had them: tables {:.0} and {:.0}, views {:.0} and {:.0}, blocks of constants {:.0} and {:.0}{}",
         at(N::Fills),
         at(N::BuiltTransient),
@@ -513,6 +518,8 @@ fn text(v: &[f64; COUNTS]) -> String {
         at(N::Carries),
         at(N::Carried),
         at(N::CarriesInPlace),
+        at(N::Unfound),
+        at(N::Completed),
         at(N::RootTables),
         at(N::RootTablesSame),
         at(N::RootViews),

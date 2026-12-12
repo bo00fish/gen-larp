@@ -295,6 +295,8 @@ pub(crate) struct Lowered {
     pub constant_reads: Vec<(u8, u32, u32, u32)>,
     /// See [`super::HostShader::slot_views`].
     pub slot_views: Vec<(u8, u32)>,
+    /// See [`super::HostShader::table_reads`].
+    pub table_reads: Vec<(u8, u32)>,
     /// See [`super::HostShader::lds_meetings`].
     pub lds_meetings: [u32; 2],
     pub user_data: Vec<UserData>,
@@ -1003,6 +1005,10 @@ struct Lower<'a> {
     /// entry of a table ([`super::EVERY_ENTRY`]) where one was made at a
     /// place the code does not fix. ([`super::HostShader::slot_views`].)
     slot_entries: std::collections::BTreeSet<(u8, u32)>,
+    /// View table entries (root parameter, entry) the code reads a list's
+    /// word of, [`super::EVERY_ENTRY`] where it reads one at a place it
+    /// computes ([`super::HostShader::table_reads`]).
+    table_reads: std::collections::BTreeSet<(u8, u32)>,
     /// [`Self::places_read_as_halves`], found before the code is lowered.
     halves_only: std::collections::BTreeSet<(u8, u32)>,
     samplers: Vec<[u32; 4]>,
@@ -3607,6 +3613,7 @@ impl<'a> Lower<'a> {
             half_accesses: 0,
             constant_reads: BTreeMap::new(),
             slot_entries: Default::default(),
+            table_reads: Default::default(),
             halves_only: Default::default(),
             samplers: Vec::new(),
             descriptors: x
@@ -4477,6 +4484,7 @@ impl<'a> Lower<'a> {
             lds_meetings: self.lds_counts,
             constant_reads: self.constant_reads.iter().map(|(&(slot, dword), &(end, computed))| (slot, dword, end, computed)).collect(),
             slot_views: std::mem::take(&mut self.slot_entries).into_iter().collect(),
+            table_reads: std::mem::take(&mut self.table_reads).into_iter().collect(),
             dxil,
             user_data,
             samplers: self.samplers,
@@ -10673,6 +10681,10 @@ impl<'a> Lower<'a> {
             Some(root @ (RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap)) => root,
             _ => return Err("a descriptor outside the heaps"),
         };
+        if root == RootType::Table && !sampler {
+            // Each lane's own address: any entry.
+            self.table_reads.insert((self.x.native.layout[a.param].slot, super::EVERY_ENTRY));
+        }
         let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
         let Fields::Flat {
             addr: Some(Operand::Vector { reg, .. }),
@@ -10712,6 +10724,12 @@ impl<'a> Lower<'a> {
             Some(root @ (RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap)) => root,
             _ => return Err("a descriptor outside the heaps"),
         };
+        if root == RootType::Table && !sampler {
+            // The entry it reads: fixed, or any (a computed place, a lane's own).
+            let fixed = a.dynamic.is_none() && !self.x.res.waterfall.loads.contains(&load);
+            let entry = if fixed { (a.offset / 4 + u32::from(first)) / 8 } else { super::EVERY_ENTRY };
+            self.table_reads.insert((self.x.native.layout[a.param].slot, entry));
+        }
         let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
         let Fields::Smem {
             base,

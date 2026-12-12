@@ -148,9 +148,27 @@ pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
 }
 
+/// The mode given to the driver: the one asked for, but on where it is
+/// off and DLSS frame generation is asked for. Streamline refuses DLSS-G
+/// without Reflex (`eDLSSGStatusFailReflexNotDetectedAtRuntime`, at every
+/// present): the counter then counts presents that show nothing new and the
+/// game runs at its own rate with the pacing lost.
+fn effective() -> u8 {
+    promoted(WANTED.load(Relaxed), crate::dlssfg::dlss_asked())
+}
+
+/// [`effective`] from the mode asked for and whether DLSS frame
+/// generation is asked for.
+fn promoted(wanted: u8, dlss_frames: bool) -> u8 {
+    if wanted == Mode::Off as u8 && dlss_frames { Mode::On as u8 } else { wanted }
+}
+
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
-    let wanted = WANTED.load(Relaxed);
+    let wanted = effective();
+    if wanted != WANTED.load(Relaxed) {
+        return "On while DLSS frame generation is on: it needs Reflex.".to_owned();
+    }
     if GIVEN.load(Relaxed) != wanted {
         return "Given to the driver at the title's next frame.".to_owned();
     }
@@ -173,7 +191,7 @@ enum Backend {
 /// The calls while the mode is on. A change of what is asked for is given
 /// to the driver first.
 fn api() -> Option<Backend> {
-    let wanted = WANTED.load(Relaxed);
+    let wanted = effective();
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
@@ -512,4 +530,17 @@ pub(crate) fn line() {
         NOT_RUN.swap(0, Relaxed),
         REFUSED.swap(0, Relaxed),
     );
+}
+
+#[cfg(test)]
+mod promote_tests {
+    use super::{Mode, promoted};
+
+    #[test]
+    fn reflex_is_on_while_dlss_frame_generation_is_asked() {
+        assert_eq!(promoted(Mode::Off as u8, true), Mode::On as u8);
+        assert_eq!(promoted(Mode::Off as u8, false), Mode::Off as u8);
+        assert_eq!(promoted(Mode::Boost as u8, true), Mode::Boost as u8);
+        assert_eq!(promoted(Mode::On as u8, false), Mode::On as u8);
+    }
 }

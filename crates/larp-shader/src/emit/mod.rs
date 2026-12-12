@@ -346,6 +346,12 @@ pub struct HostShader {
     /// lie in place of a view ([`BYTES_IN_HEAP`]): the program makes only
     /// raw handles of it, which take the dword either way, or none.
     pub slot_views: Vec<(u8, u32)>,
+    /// The view table entries (root parameter, entry) whose list word the
+    /// program reads, [`EVERY_ENTRY`] for a table it reads at a place its
+    /// code computes (or a lane's own); None where that is not known (a
+    /// program the host made): the host then finds every entry's word.
+    /// At no other entry of a table does the program read its list.
+    pub table_reads: Option<Vec<(u8, u32)>>,
 }
 
 /// The entry of [`HostShader::slot_views`] that stands for every entry of
@@ -449,6 +455,7 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         half_accesses: 0,
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        table_reads: None,
         lds_meetings: [0; 2],
     })
 }
@@ -1275,6 +1282,7 @@ fn emit_program(
         lds_meetings: l.lds_meetings,
         constant_reads: l.constant_reads,
         slot_views: l.slot_views,
+        table_reads: Some(l.table_reads),
     };
     Ok((shader, wave_size))
 }
