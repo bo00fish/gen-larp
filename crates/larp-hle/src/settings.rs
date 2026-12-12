@@ -273,7 +273,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CinematicGrade => larp_gpu::cinematic::ask(value.unwrap_or(0.0) as u32),
-        Target::NeuralLevel => larp_gpu::dlss::ask_neural(value.unwrap_or(3.0) as u32),
+        Target::NeuralLevel => larp_gpu::dlss::ask_neural(value.unwrap_or(0.0) as u32),
         Target::NeuralTune(what) => larp_gpu::dlss::ask_neural_tune(u32::from(what), value.unwrap_or(-1.0) as f32),
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }

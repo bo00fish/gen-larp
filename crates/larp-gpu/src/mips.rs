@@ -508,7 +508,7 @@ struct Mips {
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
-    let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = crate::spunlock::lock(&MIPS);
     f(g.get_or_insert_with(Mips::default))
 }
 

@@ -36,6 +36,7 @@ use larp_gpu::mips::Destination;
 
 mod stats;
 mod store;
+mod working;
 
 use stats::{Phase, Served, Stamp};
 
@@ -1177,11 +1178,30 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         })?;
         return Ok(Served::Stored);
     }
+    // A plain zlib block of an archive read lately: written from RAM, not
+    // inflated again (`working`).
+    let block = (bc == 0 && options & ZLIB != 0 && working::on())
+        .then(|| file_id(request))
+        .flatten()
+        .map(|id| working::Block::new(id.tag(), request.offset, request.source_size, request.destination_size));
+    if let Some(data) = block.as_ref().and_then(working::get) {
+        let n = data.len().min(size);
+        stats::timed(Phase::Write, || {
+            into_destination(request, into, size, |out| {
+                out[..n].copy_from_slice(&data[..n]);
+                Ok(n)
+            })
+        })?;
+        return Ok(Served::Decoded);
+    }
     let source = unpacked_source(request, bc)?;
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
             let n = unpack(request, bc, tables, &source, out)?;
+            if let Some(block) = block {
+                working::put(block, &out[..n]);
+            }
             if let Some(wanted) = &wanted {
                 kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
             }

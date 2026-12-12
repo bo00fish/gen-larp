@@ -67,6 +67,15 @@ unsafe impl Send for Pending {}
 unsafe impl Sync for Pending {}
 
 impl Pending {
+    /// What [`Queue`] knows its shaders by: each shader's address, the quad
+    /// mask variant's pixel program apart (it is a program of its own).
+    fn shader_keys(&self) -> impl Iterator<Item = usize> + '_ {
+        let quad = self.base.is_some();
+        self.shaders
+            .iter()
+            .map(move |s| Arc::as_ptr(s) as usize | usize::from(quad && s.stage == "pixel"))
+    }
+
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
         let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
         Pending {
@@ -1201,9 +1210,21 @@ const QUEUED: u8 = 1;
 const REQUESTED: u8 = 2;
 const MAKING: u8 = 3;
 
+/// How far into the queued lane [`Queue::pop`] looks for a pipeline whose
+/// new shaders no other worker is compiling. A material's variants are
+/// created one after another, often more than 64 of them.
+const QUEUED_SCAN: usize = 256;
+
 struct Queue {
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
+    /// Every shader a popped pipeline had ([`Pending::shader_keys`]). The
+    /// driver compiles a shader with the first pipeline it comes in, and
+    /// reuses it for every later one.
+    started: Option<HashSet<usize>>,
+    /// Of those, the ones whose first pipeline a worker is still making,
+    /// with that worker: until it pops again ([`Queue::done`]).
+    compiling: Vec<(usize, usize)>,
 }
 
 impl Queue {
@@ -1211,6 +1232,52 @@ impl Queue {
         Self {
             queued: VecDeque::new(),
             requested: VecDeque::new(),
+            started: None,
+            compiling: Vec::new(),
+        }
+    }
+
+    /// Worker `worker` finished what it made: its shaders are compiled.
+    fn done(&mut self, worker: usize) {
+        self.compiling.retain(|&(w, _)| w != worker);
+    }
+
+    /// The first queued pipeline within [`QUEUED_SCAN`] of the front that
+    /// has no shader another worker is compiling now, else the front one.
+    /// Only the order changes: two workers starting pipelines that share a
+    /// new shader have the driver compile it twice, once each.
+    fn take_queued(&mut self) -> Option<Arc<Pending>> {
+        while self.queued.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
+            self.queued.pop_front();
+        }
+        if self.queued.is_empty() {
+            return None;
+        }
+        if !self.compiling.is_empty() {
+            let busy = |k: usize| self.compiling.iter().any(|&(_, c)| c == k);
+            let free = self
+                .queued
+                .iter()
+                .take(QUEUED_SCAN)
+                .position(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED && !p.shader_keys().any(busy));
+            if let Some(i) = free
+                && i > 0
+            {
+                REORDERED.fetch_add(1, Ordering::Relaxed);
+                return self.queued.remove(i);
+            }
+        }
+        self.queued.pop_front()
+    }
+
+    /// Notes the shaders of what `worker` starts making now that no
+    /// pipeline brought before.
+    fn starting(&mut self, worker: usize, p: &Pending) {
+        let started = self.started.get_or_insert_with(HashSet::new);
+        for k in p.shader_keys() {
+            if started.insert(k) {
+                self.compiling.push((worker, k));
+            }
         }
     }
 
@@ -1230,15 +1297,15 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
-    fn pop(&mut self) -> Option<Arc<Pending>> {
+    fn pop(&mut self, worker: usize) -> Option<Arc<Pending>> {
         // A requested entry can have been claimed by a title thread ([`claim`]).
+        // Asked for by a draw now: taken in order, compiling or not.
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
         // A queued entry can have been asked for since, and claimed.
-        let p = requested.or_else(|| {
-            std::iter::from_fn(|| self.queued.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
-        })?;
+        let p = requested.or_else(|| self.take_queued())?;
         p.queue_state.store(MAKING, Ordering::Relaxed);
+        self.starting(worker, &p);
         Some(p)
     }
 }
@@ -1269,10 +1336,15 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
-fn next() -> Arc<Pending> {
+/// Queued pipelines taken ahead of the front, so as not to compile a shader
+/// another worker is compiling ([`Queue::take_queued`]).
+static REORDERED: AtomicU64 = AtomicU64::new(0);
+
+fn next(worker: usize) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    queue.done(worker);
     loop {
-        if let Some(p) = queue.pop() {
+        if let Some(p) = queue.pop(worker) {
             return p;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -1359,13 +1431,13 @@ fn workers() -> bool {
         for i in 0..workers {
             let spawned = std::thread::Builder::new()
                 .name(format!("larp-pipelines-{i}"))
-                .spawn(|| {
+                .spawn(move || {
                     disable_worker_power_throttling();
                     let mut current_bulk = None;
                     sync_worker_priority(bulk_building(), &mut current_bulk);
                     loop {
                         let asked = Instant::now();
-                        let p = next();
+                        let p = next(i);
                         sync_worker_priority(bulk_building(), &mut current_bulk);
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
@@ -1418,6 +1490,7 @@ fn say_drained() {
             short_wait_episode_ms = SHORT[1].load(Ordering::Relaxed),
             watchdog_feeds = FEEDS.load(Ordering::Relaxed),
             resident_gb = format_args!("{:.1}", crate::host::private_resident() as f64 / 1e9),
+            taken_ahead_for_shared_shaders = REORDERED.load(Ordering::Relaxed),
             workers_waiting_s = WORKER_NS[0].load(Ordering::Relaxed) / 1_000_000_000,
             workers_making_s = WORKER_NS[1].load(Ordering::Relaxed) / 1_000_000_000,
             translating_s = super::TRANSLATION_NS[0].load(Ordering::Relaxed) / 1_000_000_000,
@@ -1425,5 +1498,45 @@ fn say_drained() {
                 super::TRANSLATION_NS[1].load(Ordering::Relaxed) / 1_000_000_000,
             "host pipelines: all made"
         );
+    }
+}
+
+#[cfg(test)]
+mod queue_order_tests {
+    use super::*;
+
+    fn pending(shaders: &[&[u8]]) -> Arc<Pending> {
+        let shaders = shaders.iter().map(|b| super::super::shader("compute", b)).collect();
+        Arc::new(Pending::new(shaders, None))
+    }
+
+    #[test]
+    fn a_worker_passes_over_a_shader_another_worker_compiles() {
+        let mut q = Queue::new();
+        let a1 = pending(&[b"queue-order-a", b"queue-order-x"]);
+        let a2 = pending(&[b"queue-order-a", b"queue-order-y"]);
+        let b = pending(&[b"queue-order-b"]);
+        for p in [&a1, &a2, &b] {
+            q.push(p, QUEUED);
+        }
+        // Worker 0 takes the front and compiles shader a.
+        assert!(Arc::ptr_eq(&q.pop(0).unwrap(), &a1));
+        // Worker 1 skips a2 (shares a) and takes b.
+        assert!(Arc::ptr_eq(&q.pop(1).unwrap(), &b));
+        // With a compiled, a2 is next for anyone.
+        q.done(0);
+        assert!(Arc::ptr_eq(&q.pop(1).unwrap(), &a2));
+        assert!(q.pop(0).is_none());
+    }
+
+    #[test]
+    fn with_only_shared_shaders_left_the_front_goes_first() {
+        let mut q = Queue::new();
+        let a1 = pending(&[b"queue-order-front-a"]);
+        let a2 = pending(&[b"queue-order-front-a", b"queue-order-front-z"]);
+        q.push(&a1, QUEUED);
+        q.push(&a2, QUEUED);
+        assert!(Arc::ptr_eq(&q.pop(0).unwrap(), &a1));
+        assert!(Arc::ptr_eq(&q.pop(1).unwrap(), &a2));
     }
 }

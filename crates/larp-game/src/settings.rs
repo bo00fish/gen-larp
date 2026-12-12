@@ -102,7 +102,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::CinematicGrade => Some("off"),
-            Target::NeuralLevel => Some("strong"),
+            Target::NeuralLevel => Some("off"),
             Target::NeuralTune(_) => Some("auto"),
         }
     }

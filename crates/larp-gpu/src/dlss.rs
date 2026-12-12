@@ -317,6 +317,20 @@ pub fn answers() -> bool {
 /// line of the title's grid ([`GRID`]) that is not past the output's.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let scale = f64::from(f32::from_bits(taken() as u32));
+    render_size_at(width, height, scale)
+}
+
+/// [`render_size`] at `scale`. At full size (DLAA) the output's own size:
+/// 1080 is not a multiple of the grid, and its nearest line below (1072)
+/// had DLAA stretch the picture by eight lines, softly. The title draws
+/// 1080 lines itself at native size.
+fn render_size_at(width: i32, height: i32, scale: f64) -> (i32, i32) {
+    if scale >= 0.999 {
+        if width > 0 {
+            RENDER_RATIO.store(1.0f32.to_bits(), Relaxed);
+        }
+        return (width.max(1), height.max(1));
+    }
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
@@ -1805,7 +1819,7 @@ mod nr {
 
     pub(super) static NR: OnceLock<Nr> = OnceLock::new();
     /// The menu's level ([`super::ask_neural`]); `dlss5\tune.txt` goes over it.
-    pub(super) static LEVEL: AtomicU32 = AtomicU32::new(3);
+    pub(super) static LEVEL: AtomicU32 = AtomicU32::new(0);
     /// The menu's parts of the look over the level ([`super::ask_neural_tune`]):
     /// style, intensity, structure, tone, skin as f32 bits; below 0: the level's.
     pub(super) static TUNED: [AtomicU32; 5] = [const { AtomicU32::new(0xBF80_0000) }; 5];
@@ -2731,4 +2745,21 @@ void resolve(uint3 t : SV_DispatchThreadID) {
         host.execute(&[&**hl]);
     }
 
+}
+
+#[cfg(test)]
+mod render_size_tests {
+    #[test]
+    fn dlaa_renders_the_whole_output_and_scaled_sizes_keep_the_grid() {
+        assert_eq!(super::render_size_at(1920, 1080, 1.0), (1920, 1080));
+        assert_eq!(super::render_size_at(2560, 1440, 1.0), (2560, 1440));
+        assert_eq!(super::render_size_at(1920, 1080, 2.0 / 3.0), (1280, 720));
+        for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            for scale in [0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0] {
+                let (rw, rh) = super::render_size_at(w, h, scale);
+                assert_eq!((rw % 16, rh % 16), (0, 0));
+                assert!(rw <= w && rh <= h);
+            }
+        }
+    }
 }

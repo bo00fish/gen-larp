@@ -1,5 +1,17 @@
 # Changelog
 
+## GEN-LARP 0.1.14 — Presets that really change things, fewer freezes, faster city
+
+- **Presets now change the whole picture:** Low, Medium, High, Stable and Ultra set 37 more settings: shadows, lighting, reflections, water, particles, hair, decals and texture quality, together with object distance, small-object culling, grass, trees and tree tessellation (work the processor does every frame). Low and Medium now give real speed and less memory; Ultra is the full look.
+- **The launcher shows the active preset:** the preset that matches your settings is marked "Active ✓". Change a setting by hand and none is marked (Custom).
+- **Fewer long freezes on 10–16 GB cards:** streamed textures are kept to half of the memory the system gives the game on the card, so the card no longer overflows (it reached 12.2 GB of 11.1 GB on a 12 GB card, and the system moving memory off the card froze the game for over a second). Cards under 10 GB keep a third, 16 GB and up are unchanged.
+- **Less waiting in the city:** the engine's lock on the shared descriptor tables is split into 64 parts, and two more busy locks (shadow sends, mip levels) spin briefly before sleeping.
+- **Streaming hitches:** decoded game-file blocks are kept in RAM (by the PC's memory: 128 MB to 768 MB) and served again without decompressing, which helps when zooming the map or turning back to a place just seen. `LARP_ZLIB_KEEP_MB` sets the size (0 turns it off).
+- **Faster shader building:** when the launcher builds pipelines, workers no longer wait on a shader another worker is already compiling; they take the next pipeline that does not share it.
+- **DLAA at the exact screen size:** 1080p with DLAA now renders 1080 lines, not 1072.
+- **Shadow fix:** four replaced shadow shaders asked the GPU for the same lane mask twice; the second answer could differ on NVIDIA and leave holes in shadows (fix from LarpCity, written into our shaders).
+- **DLSS 5 is off by default** for new setups. Turn it on in F10 → Picture → DLSS 5 strength (see `dlss5\README.txt`).
+
 ## GEN-LARP 0.1.13 — Submit ahead, new filters, DLSS 5 tuning in the menu
 
 - **Submit ahead (faster in heavy places):** the game's thread no longer prepares and sends its GPU work itself (about 17 ms of a heavy city frame). It hands the work to a GEN-LARP thread that sends it in the same order, and goes straight on to the next frame. Idea from VODKA 0.6.0 / LarpCity #5706, written for GEN-LARP. On by default; `LARP_SUBMIT_AHEAD=0` turns it off.

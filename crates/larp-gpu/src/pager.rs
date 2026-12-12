@@ -167,16 +167,23 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 }
 
 /// The target for scaling streaming categories. Use the explicit target when
-/// present. For an adapter under 10 GiB, otherwise use a third of the lesser
-/// of its dedicated memory and the current process budget, rounded to 64 KiB.
+/// present. Otherwise, of the lesser of the adapter's dedicated memory and
+/// the current process budget: a third under 10 GiB, half from 10 to under
+/// 16 GiB (GEN-LARP: on a 12 GB card the Series X profile with full textures
+/// and frame generation went past the card's budget, 12.2 GB of 11.1, and
+/// the system's moves off the card froze the game for over a second), and
+/// nothing from 16 GiB. Rounded to 64 KiB. A target at or above the title's
+/// own pool changes nothing.
 fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
     }
-    if physical == 0 || physical >= (10 << 30) {
+    if physical == 0 || physical >= (16 << 30) {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let card = process_budget.min(physical);
+    let part = if physical < (10 << 30) { card / 3 } else { card / 2 };
+    part & !0xFFFF
 }
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
@@ -213,7 +220,7 @@ fn lower_categories() {
     // SAFETY: init is paused and the title's native pool counter is live.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     if own == 0 || asked >= own {
-        tracing::warn!(
+        tracing::info!(
             asked_mb = asked >> 20,
             title_mb = own >> 20,
             "streamed memory: the category target ({}) is not below the native pool; category budgets stay unchanged",
@@ -1702,7 +1709,10 @@ mod tests {
         assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), 2 << 30);
         assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
-        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 0);
+        // 12 GB cards: half of the budget the system gives the process.
+        assert_eq!(auto_category_target(0, 11123 * MIB, 12 << 30), (11123 * MIB / 2) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 14 << 30, 12 << 30), 6 << 30);
+        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 5 << 30);
         assert_eq!(auto_category_target(0, 16 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 0, 0), 0);
         assert_eq!(auto_category_target(0, 8 << 30, 0), 0);

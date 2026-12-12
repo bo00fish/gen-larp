@@ -31,10 +31,10 @@ How to turn it on
 Strength (in the game)
 ----------------------
 Press F10 -> Picture -> "DLSS 5 strength":
-  off     DLSS 5 off (plain DLSS)
+  off     DLSS 5 off (plain DLSS) (default)
   weak    cinematic style, light touch
   medium  cinematic style, medium
-  strong  cinematic style, clear light and faces (default)
+  strong  cinematic style, clear light and faces
   max     the strongest; may show grain or smearing on some scenes
 It changes while you play (2-3 seconds).
 

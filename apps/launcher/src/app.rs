@@ -286,13 +286,8 @@ impl App {
     /// whose values all match the settings, else "Custom".
     fn run_summary(&self) -> String {
         let preset = self
-            .catalog
-            .presets
-            .iter()
-            .find(|(_, p)| {
-                p.larp().iter().all(|(k, v)| config::opt(&self.larp, k, "default") == *v)
-                    && p.engine().iter().all(|(k, v)| config::opt(&self.engine, k, "default") == *v)
-            })
+            .active_preset()
+            .and_then(|i| self.catalog.presets.get(i))
             .map_or_else(|| "Custom".to_owned(), |(_, p)| p.name_en.clone());
         let e = |k: &str, d: &str| config::opt(&self.engine, k, d);
         [
@@ -314,6 +309,14 @@ impl App {
 
     fn mark_changed(&mut self) {
         self.save_at = Some(Instant::now());
+    }
+
+    /// The preset whose values all match the settings now, if one does.
+    fn active_preset(&self) -> Option<usize> {
+        self.catalog.presets.iter().position(|(_, p)| {
+            p.larp().iter().all(|(k, v)| config::opt(&self.larp, k, "default") == *v)
+                && p.engine().iter().all(|(k, v)| config::opt(&self.engine, k, "default") == *v)
+        })
     }
 
     fn flush_save(&mut self) {
@@ -1077,13 +1080,20 @@ impl App {
                     (pick(&s.en, &s.ar), s.label(&v), changed, pick(&s.about_en, &s.about_ar))
                 })
                 .collect(),
-            None => self
-                .catalog
+            None => {
+                let active = self.active_preset();
+                self.catalog
                 .presets
                 .iter()
-                .map(|(_, pr)| (pick(&pr.name_en, &pr.name_ar), t("Select"), false, pick(&pr.desc_en, &pr.desc_ar)))
+                .enumerate()
+                .map(|(i, (_, pr))| {
+                    let on = active == Some(i);
+                    let value = if on { pick("Active \u{2713}", "\u{0645}\u{0641}\u{0639}\u{0651}\u{0644} \u{2713}").to_owned() } else { t("Select") };
+                    (pick(&pr.name_en, &pr.name_ar), value, on, pick(&pr.desc_en, &pr.desc_ar))
+                })
                 .chain(Some((t("Restore my saved setup"), t("Select"), false, String::new())))
-                .collect(),
+                .collect()
+            }
         };
         self.row = self.row.min(in_cat.len().saturating_sub(1));
         let visible = ((list.height() / row_h).floor() as usize).max(1);

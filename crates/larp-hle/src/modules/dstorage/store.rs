@@ -501,6 +501,11 @@ impl FileId {
             time: meta.last_write_time(),
         })
     }
+    /// What tells this archive from others and from itself changed: its
+    /// path's hash, size and time of writing.
+    pub(crate) fn tag(&self) -> (u64, u64, u64) {
+        (self.path_hash, self.size, self.time)
+    }
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
