@@ -19,6 +19,7 @@ mod study;
 mod subrender;
 mod translate;
 mod warm;
+mod weather;
 
 use std::path::PathBuf;
 
@@ -37,6 +38,44 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(feature = "diagnostics")]
 #[global_allocator]
 static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimalloc::MiMalloc);
+
+/// mimalloc commit tuning, from DarlingLucia `03ad2d8` (on the MiniXS
+/// v2.1 base): purge freed pages after 200 ms instead of v3's 1000 ms and
+/// commit page memory on demand, part of the lower commit charge of
+/// DarlingLucia's v2.1.1 low-spec preset. Enum ids of `mi_option_e` in the mimalloc v3 the
+/// `mimalloc` 0.1.52 / `libmimalloc-sys` 0.1.49 crates build (their default;
+/// no `v2` feature here), checked against `c_src/mimalloc/v3/include/mimalloc.h`:
+/// `mi_option_purge_delay` = 15, `mi_option_page_commit_on_demand` = 40.
+/// Recheck both when bumping `libmimalloc-sys` (v2 has no
+/// `page_commit_on_demand`; its option list ends at 38).
+#[cfg(windows)]
+const MI_OPTION_PURGE_DELAY: i32 = 15;
+#[cfg(windows)]
+const MI_OPTION_PAGE_COMMIT_ON_DEMAND: i32 = 40;
+
+#[cfg(windows)]
+unsafe extern "C" {
+    // Exported by the mimalloc library the `mimalloc` crate links (without
+    // its `extended` feature the binding is not re-exported).
+    fn mi_option_set_default(option: i32, value: std::ffi::c_long);
+}
+
+/// Sets mimalloc's defaults (DarlingLucia / MiniXS tuning above). Defaults
+/// only: a `MIMALLOC_PURGE_DELAY` / `MIMALLOC_PAGE_COMMIT_ON_DEMAND`
+/// environment variable marks its option initialised and still wins.
+#[cfg(windows)]
+fn tune_allocator() {
+    // SAFETY: writes mimalloc's option table for valid v3 option ids only.
+    unsafe {
+        mi_option_set_default(MI_OPTION_PURGE_DELAY, 200);
+        mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
+    }
+}
+
+/// The build's identity (`build.rs` `build_id`), kept in the executable as
+/// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
+#[used]
+static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
@@ -105,7 +144,8 @@ enum Command {
         /// Print one line per program and outcome.
         #[arg(long)]
         list: bool,
-        /// Worker threads (default: every logical core).
+        /// Worker threads (default: every logical core; with --pipelines
+        /// 3/4 of them, 2 to 24, fewer on low commit headroom).
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -116,7 +156,8 @@ enum Command {
         /// Also warm host D3D12 pipelines for each translated shader.
         #[arg(long)]
         pipelines: bool,
-        /// Worker threads (default: every logical core).
+        /// Worker threads (default: every logical core; with --pipelines
+        /// 3/4 of them, 2 to 24, fewer on low commit headroom).
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -192,9 +233,13 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    tune_allocator();
     larp_core::logging::init();
     #[cfg(feature = "pgo-gen")]
     pgo_dump();
+    // Logs the whole marker so link-time optimisation cannot drop its text.
+    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();

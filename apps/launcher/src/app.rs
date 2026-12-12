@@ -91,6 +91,11 @@ pub struct App {
     launch: Option<Launch>,
     launch_at: Option<Instant>,
     launch_from: Rect,
+    /// The game's window inside the launcher's, once the engine made it.
+    embedded: isize,
+    /// The game's own music started (its cover was in focus): it then
+    /// stays on in the launcher.
+    cover_on: bool,
     progress: Progress,
     rewarming: bool,
 
@@ -147,6 +152,8 @@ impl App {
             launch: None,
             launch_at: None,
             launch_from: Rect::NOTHING,
+            embedded: 0,
+            cover_on: false,
             progress: Progress { stage: String::new(), percent: None, detail: String::new() },
             rewarming: false,
             toast: None,
@@ -267,14 +274,16 @@ impl App {
             self.window = launch::window_of(std::process::id()).unwrap_or(0);
         }
         self.sound(Sound::Launch);
-        if let Some(a) = self.audio.as_mut() {
-            a.music(None);
-        }
         self.rewarming = rewarm_only;
         self.progress = Progress { stage: t("Starting"), percent: Some(0.02), detail: String::new() };
         self.launch_at = Some(Instant::now());
-        if !rewarm_only && config::opt(&self.larp, "display_mode", "borderless") != "windowed" {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        self.embedded = 0;
+        // The loading's music from the click until the game shows (the one
+        // playing goes on if the player put none in).
+        if let Some(a) = self.audio.as_mut()
+            && a.has(Track::Shaders)
+        {
+            a.music(Some(Track::Shaders));
         }
         let summary = self.run_summary();
         let req = launch::Request { engine: self.engine.clone(), game_exe: folder.join(game::EXE), rewarm_only, window: self.window, summary };
@@ -305,6 +314,22 @@ impl App {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("|")
+    }
+
+    /// The music the launcher plays now: the loading's while the game is
+    /// prepared, else the game's own once its cover was in focus, else the
+    /// menu's.
+    fn wanted_track(&self) -> Option<Track> {
+        let a = self.audio.as_ref()?;
+        if self.launch.is_some() {
+            if self.game_shown.is_some() {
+                return None;
+            }
+            if a.has(Track::Shaders) {
+                return Some(Track::Shaders);
+            }
+        }
+        Some(if self.cover_on && a.has(Track::Cover) { Track::Cover } else { Track::Menu })
     }
 
     fn mark_changed(&mut self) {
@@ -339,12 +364,18 @@ impl App {
     // === Input ===
 
     fn nav(&mut self, nav: Nav, ctx: &egui::Context) {
+        // While the game is prepared the launcher stays usable; B on the
+        // loading Play button cancels it.
         if let Some(l) = &self.launch {
-            if nav == Nav::Back {
+            let on_play = self.page == Page::Home && self.tile == T_GAME && self.zone == Zone::Actions && self.action == 0;
+            if nav == Nav::Back && on_play {
                 l.cancel.store(true, Ordering::Relaxed);
                 self.sound(Sound::Back);
+                return;
             }
-            return;
+            if self.game_shown.is_some() {
+                return;
+            }
         }
         match self.page {
             Page::Home => self.nav_home(nav, ctx),
@@ -628,15 +659,19 @@ impl App {
                         self.progress = Progress { stage: t(&stage), percent, detail };
                     }
                     Event::Shaders => {
-                        if let Some(a) = self.audio.as_mut() {
+                        if let Some(a) = self.audio.as_mut()
+                            && a.has(Track::Shaders)
+                        {
                             a.music(Some(Track::Shaders));
                         }
                     }
+                    Event::Embedded(h) => self.embedded = h,
                     Event::Shown => {
                         self.game_shown = Some(Instant::now());
                         if let Some(a) = self.audio.as_mut() {
                             a.music(None);
                         }
+                        l.quiet.store(true, Ordering::Release);
                     }
                     Event::Done { message, failed, close } => done = Some((message, failed, close)),
                 }
@@ -646,6 +681,7 @@ impl App {
             self.launch = None;
             self.game_shown = None;
             self.launch_at = None;
+            self.embedded = 0;
             if close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
@@ -655,8 +691,9 @@ impl App {
             self.last_save = game::last_save(&self.paths);
             self.engine = config::load_engine(&self.paths);
             self.larp = config::load_larp(&self.paths);
+            let track = self.wanted_track();
             if let Some(a) = self.audio.as_mut() {
-                a.music(Some(Track::Menu));
+                a.music(track);
             }
             self.sound(if failed { Sound::Deny } else { Sound::Back });
             self.toast(message, if failed { d::BAD } else { d::SUB });
@@ -698,8 +735,15 @@ impl eframe::App for App {
         self.top_bar(ui, &painter, screen);
         self.hints(&painter, screen);
         self.toast_view(&painter, screen);
-        self.launch_view(&painter, screen);
-        ctx.request_repaint_after(Duration::from_millis(16));
+        self.cover_music();
+        if self.game_shown.is_some() {
+            // The game is inside: it has the keyboard, and the launcher under
+            // it draws seldom, leaving the GPU to the game.
+            launch::focus_game(self.window, self.embedded);
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -731,9 +775,27 @@ impl App {
         if intro.finished() {
             self.intro = None;
             self.page_at = Instant::now();
+            let track = self.wanted_track();
             if let Some(a) = self.audio.as_mut() {
-                a.music(Some(Track::Menu));
+                a.music(track);
             }
+        }
+    }
+
+    /// The game's own music starts once its cover is in focus (moved to or
+    /// hovered), and then stays on.
+    fn cover_music(&mut self) {
+        if self.cover_on || self.page != Page::Home || self.tile != T_GAME || self.folder.is_none() || self.intro.is_some() {
+            return;
+        }
+        let Some(a) = self.audio.as_ref() else { return };
+        if !a.has(Track::Cover) {
+            return;
+        }
+        self.cover_on = true;
+        let track = self.wanted_track();
+        if let Some(a) = self.audio.as_mut() {
+            a.music(track);
         }
     }
 
@@ -816,7 +878,10 @@ impl App {
             self.prefs.muted = !self.prefs.muted;
             if let Some(a) = self.audio.as_mut() {
                 a.muted = self.prefs.muted;
-                a.music(if self.prefs.muted { None } else { Some(Track::Menu) });
+            }
+            let track = if self.prefs.muted { None } else { self.wanted_track() };
+            if let Some(a) = self.audio.as_mut() {
+                a.music(track);
             }
             self.save_prefs();
             self.sound(Sound::Tick);
@@ -933,6 +998,13 @@ impl App {
         let label_w = d::text_width(p, &primary, 21.0, Weight::Semi);
         let content_w = label_w + if with_icon { 30.0 } else { 0.0 };
         let pw = (content_w + 88.0).max(200.0);
+        let loading = ctx.animate_value_with_time(
+            egui::Id::unique("play-loading"),
+            if self.launch.is_some() && self.tile == T_GAME { 1.0 } else { 0.0 },
+            0.45,
+        );
+        let loading = d::ease_in_out(loading);
+        let pw = pw + (440.0 - pw).max(0.0) * loading;
         let play = Rect::from_min_size(pos2(left, by), vec2(pw, 58.0));
         let focus0 = ctx.animate_value_with_time(egui::Id::unique("act0"), if self.zone == Zone::Actions && self.action == 0 { 1.0 } else { 0.0 }, 0.18);
         let play_ok = self.tile != T_GAME || self.folder.is_none() || self.ready();
@@ -947,14 +1019,22 @@ impl App {
         }
         let grow = play.expand(3.0 * focus0);
         d::shadow(p, grow, 29.0, 0.8);
-        p.rect_filled(grow, d::radius(29.0 + 3.0 * focus0), if play_ok { d::white(enter) } else { d::white(0.35 * enter) });
-        // The icon and the word as one group, in the middle of the button.
-        let start = grow.center().x - content_w / 2.0;
-        if with_icon {
-            d::icon(p, Rect::from_center_size(pos2(start + 9.0, grow.center().y), vec2(22.0, 22.0)), Icon::Play, d::NIGHT);
+        let idle = 1.0 - loading;
+        if idle > 0.001 {
+            let fill = if play_ok || self.launch.is_some() { d::white(enter * idle) } else { d::white(0.35 * enter * idle) };
+            p.rect_filled(grow, d::radius(29.0 + 3.0 * focus0), fill);
+            // The icon and the word as one group, in the middle of the button.
+            let start = grow.center().x - content_w / 2.0;
+            let ink = d::fade(d::NIGHT, idle);
+            if with_icon {
+                d::icon(p, Rect::from_center_size(pos2(start + 9.0, grow.center().y), vec2(22.0, 22.0)), Icon::Play, ink);
+            }
+            let tx = start + if with_icon { 30.0 } else { 0.0 };
+            d::text_mid(p, pos2(tx, grow.center().y), Align2::LEFT_CENTER, &primary, 21.0, Weight::Semi, ink);
         }
-        let tx = start + if with_icon { 30.0 } else { 0.0 };
-        d::text_mid(p, pos2(tx, grow.center().y), Align2::LEFT_CENTER, &primary, 21.0, Weight::Semi, d::NIGHT);
+        if loading > 0.001 {
+            self.play_loading(p, grow, 29.0 + 3.0 * focus0, loading * enter, focus0 > 0.5);
+        }
         d::ring(p, grow, 29.0, focus0 * enter);
         let mut status_x = play.right() + 28.0;
         if self.actions() > 1 {
@@ -1256,56 +1336,70 @@ impl App {
         d::text(p, pos2(screen.left() + MARGIN + 20.0, y), Align2::LEFT_CENTER, msg, 15.0, Weight::Regular, d::white(a));
     }
 
-    /// The launch: the poster opens out of the game's tile to fill the
-    /// screen, then the engine's progress runs along its foot.
-    fn launch_view(&self, p: &Painter, screen: Rect) {
-        let Some(at) = self.launch_at else { return };
-        let secs = at.elapsed().as_secs_f32();
-        let open = d::ease_in_out(secs / 0.9);
-        p.rect_filled(screen, 0.0, d::black(0.85 * d::ease_out(secs / 0.5)));
-        let from = if self.launch_from.is_positive() { self.launch_from } else { Rect::from_center_size(screen.center(), vec2(200.0, 200.0)) };
-        let rect = d::lerp_rect(from, screen, open);
-        let r = 18.0 * (1.0 - open);
-        if let Some(a) = &self.art {
-            let zoom = 1.0 + 0.05 * (secs / 20.0).min(1.0);
-            let uv = d::cover_uv(a.splash.resolution_vec2(), rect, zoom);
-            d::shadow(p, rect, r, 1.0 - open);
-            p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(rect, d::radius(r), Color32::WHITE).with_texture(a.splash.id(), uv)));
-        } else {
-            p.rect_filled(rect, d::radius(r), d::NIGHT);
-            d::glow(p, rect.center(), rect.width() * 0.5, d::fade(d::PINK, 0.25));
-        }
-        let ui_a = d::ease_out((secs - 0.7) / 0.5);
-        if ui_a <= 0.0 {
-            return;
-        }
-        let foot = Rect::from_min_max(pos2(screen.left(), screen.bottom() - 260.0), screen.max);
-        d::vertical(p, foot, Color32::TRANSPARENT, d::black(0.92 * ui_a));
-        let bar = Rect::from_min_max(pos2(screen.left() + MARGIN, screen.bottom() - 70.0), pos2(screen.right() - MARGIN, screen.bottom() - 66.0));
-        p.rect_filled(bar, d::radius(2.0), d::white(0.18 * ui_a));
-        let fill = match self.progress.percent {
-            Some(f) => {
-                let f = f.clamp(0.0, 1.0);
-                Rect::from_min_size(bar.min, vec2(bar.width() * f, bar.height()))
-            }
+    /// The Play button while the game is prepared: a dark pill that fills
+    /// with the progress (its colour going from pink to cyan), a light that
+    /// runs over it, a spinning arc, the stage and the percentage.
+    fn play_loading(&self, p: &Painter, rect: Rect, r: f32, a: f32, focused: bool) {
+        let secs = self.launch_at.map_or(0.0, |t| t.elapsed().as_secs_f32());
+        let f = self.progress.percent.map(|f| f.clamp(0.0, 1.0));
+        let tint = |f: f32| {
+            let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f) as u8;
+            Color32::from_rgb(mix(d::PINK.r(), d::CYAN.r()), mix(d::PINK.g(), d::CYAN.g()), mix(d::PINK.b(), d::CYAN.b()))
+        };
+        let color = tint(f.unwrap_or(0.5));
+        // A soft light breathing behind it.
+        let breath = 0.6 + 0.4 * (secs * 2.0).sin();
+        d::glow(p, rect.center(), rect.width() * 0.55, d::fade(color, 0.14 * a * breath));
+        p.rect_filled(rect, d::radius(r), d::rgba(12, 14, 26, (235.0 * a) as u8));
+        let inner = rect.shrink(4.0);
+        let ir = (r - 4.0).max(0.0);
+        let fill = match f {
+            Some(f) => Rect::from_min_size(inner.min, vec2((inner.width() * f).max(inner.height()), inner.height())),
             None => {
-                let x = (secs * 0.6).fract();
-                Rect::from_min_size(pos2(bar.left() + bar.width() * x * 0.75, bar.top()), vec2(bar.width() * 0.25, bar.height()))
+                let x = (secs * 0.55).fract();
+                let w = inner.width() * 0.3;
+                Rect::from_min_size(pos2(inner.left() + (inner.width() - w) * x, inner.top()), vec2(w, inner.height()))
             }
         };
-        d::horizontal(p, fill, d::fade(d::PINK, ui_a), d::fade(d::CYAN, ui_a));
-        p.rect_filled(Rect::from_center_size(fill.right_center(), vec2(10.0, 10.0)), d::radius(5.0), d::white(ui_a));
-        let stage = if self.rewarming { format!("{}  ·  {}", t("Rebuild shader cache"), self.progress.stage) } else { self.progress.stage.clone() };
-        d::text(p, pos2(bar.left(), bar.top() - 22.0), Align2::LEFT_BOTTOM, &stage, 26.0, Weight::Light, d::white(ui_a));
-        if let Some(f) = self.progress.percent {
-            d::text(p, pos2(bar.right(), bar.top() - 22.0), Align2::RIGHT_BOTTOM, &format!("{}%", (f * 100.0).round() as i32), 26.0, Weight::Light, d::white(ui_a));
+        p.rect_filled(fill, d::radius(ir), d::fade(color, 0.32 * a));
+        // A light running over the filled part.
+        let clip = fill.shrink2(vec2(ir * 0.5, 0.0));
+        if clip.width() > 4.0 {
+            let pc = p.with_clip_rect(clip);
+            let x = clip.left() + (secs * 0.7).fract() * (clip.width() + 120.0) - 60.0;
+            d::horizontal(&pc, Rect::from_min_max(pos2(x - 60.0, clip.top()), pos2(x, clip.bottom())), Color32::TRANSPARENT, d::white(0.10 * a));
+            d::horizontal(&pc, Rect::from_min_max(pos2(x, clip.top()), pos2(x + 60.0, clip.bottom())), d::white(0.10 * a), Color32::TRANSPARENT);
         }
-        d::text(p, pos2(bar.left(), bar.bottom() + 16.0), Align2::LEFT_TOP, &self.progress.detail, 14.0, Weight::Regular, d::fade(d::SUB, ui_a));
-        let r = d::text(p, pos2(bar.right(), bar.bottom() + 26.0), Align2::RIGHT_CENTER, &crate::text::t("Cancel"), 14.0, Weight::Regular, d::fade(d::SUB, ui_a));
-        d::button_glyph(p, pos2(r.left() - 22.0, r.center().y + 1.0), "B", d::fade(d::SUB, ui_a));
-        let x = screen.left() + MARGIN;
-        let x = x + self.paint_logo(p.ctx(), p, pos2(x, screen.top() + 44.0), ui_a);
-        d::spaced(p, pos2(x, screen.top() + 44.0), Align2::LEFT_CENTER, "GEN-LARP", 19.0, Weight::Semi, d::white(ui_a), 4.0);
+        // The line of the progress along its foot.
+        let line = Rect::from_min_max(pos2(inner.left() + ir, inner.bottom() - 3.0), pos2(fill.right().min(inner.right() - ir).max(inner.left() + ir), inner.bottom() - 1.0));
+        d::horizontal(p, line, d::fade(d::PINK, a), d::fade(color, a));
+        p.rect_stroke(rect, d::radius(r), egui::Stroke::new(1.0, d::fade(color, 0.55 * a)), egui::StrokeKind::Inside);
+        // The spinner.
+        let c = pos2(rect.left() + r + 2.0, rect.center().y);
+        let rad = 11.0;
+        p.circle_stroke(c, rad, egui::Stroke::new(2.5, d::white(0.14 * a)));
+        let from = secs * 5.2;
+        let sweep = 1.5 + 0.9 * (secs * 2.1).sin();
+        let arc: Vec<Pos2> = (0..=28).map(|i| {
+            let t = from + sweep * i as f32 / 28.0;
+            pos2(c.x + rad * t.cos(), c.y + rad * t.sin())
+        }).collect();
+        p.add(egui::Shape::line(arc, egui::Stroke::new(2.5, d::white(a))));
+        // The stage and the percentage.
+        let stage = if self.rewarming { t("Rebuild shader cache") } else { self.progress.stage.clone() };
+        let tx = c.x + rad + 16.0;
+        d::text_mid(p, pos2(tx, rect.center().y), Align2::LEFT_CENTER, &stage, 18.0, Weight::Semi, d::white(a));
+        if let Some(f) = f {
+            d::text_mid(p, pos2(rect.right() - 24.0, rect.center().y), Align2::RIGHT_CENTER, &format!("{}%", (f * 100.0).round() as i32), 18.0, Weight::Light, d::white(a));
+        }
+        // Under it: what is being done, and how to stop.
+        if !self.progress.detail.is_empty() {
+            d::text(p, pos2(rect.left() + 26.0, rect.bottom() + 12.0), Align2::LEFT_TOP, &self.progress.detail, 13.0, Weight::Regular, d::fade(d::SUB, a));
+        }
+        if focused {
+            let r = d::text(p, pos2(rect.right() - 8.0, rect.bottom() + 20.0), Align2::RIGHT_CENTER, &t("Cancel"), 13.0, Weight::Regular, d::fade(d::SUB, a));
+            d::button_glyph(p, pos2(r.left() - 20.0, r.center().y + 1.0), "B", d::fade(d::SUB, a));
+        }
     }
 
     /// The logo, 36 points high, its left edge at `at` and centred on it; the

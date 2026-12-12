@@ -39,6 +39,10 @@ pub(crate) struct HostHeap {
     /// ([`HostHeap::make_from`]). Its lock is held by every making from the
     /// read of the record to the end of its judgement.
     made: crate::renderopt::Made,
+    /// Lock-free mirror of fully-published slot keys (`generation << 32 | index`).
+    /// Cleared to 0 under `made` lock before mutating a slot and stored with
+    /// `Release` only after the D3D12 descriptor and `kept` state are committed.
+    made_ready: Box<[std::sync::atomic::AtomicU64]>,
     /// RAM copy of the write-combined strides and membership of the buffer set.
     mirror: Option<Box<crate::renderopt::Mirror>>,
     /// Sampler keys published only after the corresponding host slot is made.
@@ -75,8 +79,10 @@ pub(crate) struct HostHeap {
     /// (`larp_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
     /// with the slot's descriptor ([`HostHeap::set_shift`]): as the
     /// stride table, `SLOT_STRIDES_COUNT` dwords, its GPU address and its
-    /// mapping ([`Shifts`]). Every slot of the heap lies below that count.
-    shifts: Option<(ID3D12Resource, u64, std::sync::Arc<Shifts>)>,
+    /// mapping ([`Shifts`], which owns the backing buffer so clones such as
+    /// `stage::REGION` never outlive its mapping; larp #5488). Every slot of
+    /// the heap lies below that count.
+    shifts: Option<(u64, std::sync::Arc<Shifts>)>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -454,7 +460,7 @@ impl HostHeap {
         };
         let strides = table("element strides by view heap slot");
         let shifts = table("raw view shifts by view heap slot")
-            .map(|(buffer, gpu, data)| (buffer, gpu, std::sync::Arc::new(Shifts::new(data as *mut u32))));
+            .map(|(buffer, gpu, data)| (gpu, std::sync::Arc::new(Shifts::new(buffer, data as *mut u32))));
         // A view heap: [0, count) the title's, `title_null` null, the single
         // slots, the staged views, null to the end.
         let (dynamic, dynamic_base) = if sampler {
@@ -482,6 +488,7 @@ impl HostHeap {
             sampler,
             heap_view: Default::default(),
             made: crate::renderopt::Made::new(count as usize),
+            made_ready: (0..count).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
             mirror: (!sampler).then(|| {
                 let words = if strides.is_some() {
                     count.min(larp_shader::emit::SLOT_STRIDES_COUNT) as usize
@@ -522,7 +529,7 @@ impl HostHeap {
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
         if !sampler {
-            let shifts = h.shifts.as_ref().map(|s| s.2.clone());
+            let shifts = h.shifts.as_ref().map(|s| s.1.clone());
             super::stage::use_region(&h.heap, h.cpu, h.step, dynamic_base + SINGLES, STAGED, shifts);
             #[cfg(feature = "diagnostics")]
             crate::shows::heap(h.cpu, h.step, [dynamic_base, dynamic_base + SINGLES, slots_end]);
@@ -1274,12 +1281,12 @@ impl HostHeap {
     /// The GPU address of the table of raw view shifts by host slot (view
     /// heaps; see the field).
     pub(crate) fn shifts_gpu(&self) -> Option<u64> {
-        self.shifts.as_ref().map(|s| s.1)
+        self.shifts.as_ref().map(|s| s.0)
     }
 
     /// The table of raw view shifts by host slot (see the field).
     pub(crate) fn shifts_buffer(&self) -> Option<&ID3D12Resource> {
-        self.shifts.as_ref().map(|s| &s.0)
+        self.shifts.as_ref().map(|s| &s.1.buffer)
     }
 
     /// Host slot `index` now holds a view that begins `shift` bytes before
@@ -1287,7 +1294,7 @@ impl HostHeap {
     /// view made so; see the field). Written with the slot's descriptor,
     /// before any list that reads it is submitted.
     pub(crate) fn set_shift(&self, index: u32, shift: u32) {
-        write_shift(self.shifts.as_ref().map(|s| &*s.2), index, shift);
+        write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
     }
 
     /// The table's buffer, for a list to hold.
@@ -1335,6 +1342,42 @@ impl HostHeap {
         true
     }
 
+    /// Only a published title slot made from an expired object view can
+    /// qualify. Dynamic slots, address-only records and registry holds have
+    /// independent lifetimes. The caller has drained the host queues.
+    pub(super) fn unmake_reset_views(&self, start: u64, step: u64, keys: &std::collections::HashSet<u64>) -> u32 {
+        let mut cleared = 0;
+        for (i, ready) in self.made_ready.iter().enumerate() {
+            let key = ready.load(std::sync::atomic::Ordering::Acquire);
+            if key == 0 || !keys.contains(&key) {
+                continue;
+            }
+            // A recording thread could have remade this slot after the
+            // fast check. The title handle here is only a registry key.
+            let index = i as u32;
+            let mut made = self.made.lock(index);
+            if made.get() == key
+                && view_at(key as u32, (key >> 32) as u32).is_none()
+                && crate::texevents::linger_over(start + step * u64::from(index))
+                && self.keeps(index)
+            {
+                self.clear_stale(&mut made, index);
+                cleared += 1;
+            }
+        }
+        cleared
+    }
+
+    /// Invalidate the draw fast path before replacing the descriptor.
+    /// make_null clears the shift and retires the old resource via keep.
+    /// note_buffer also invalidates the stride and the cached buffer picks.
+    fn clear_stale(&self, made: &mut crate::renderopt::MadeSlot<'_>, index: u32) {
+        made.set(0);
+        self.made_ready[index as usize].store(0, std::sync::atomic::Ordering::Release);
+        self.make_null(index);
+        self.note_buffer(index, None);
+    }
+
     /// Whether title slot `index` holds a host resource for what it shows.
     pub(crate) fn keeps(&self, index: u32) -> bool {
         self.kept.get(index as usize).is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
@@ -1365,6 +1408,9 @@ impl HostHeap {
             return;
         }
         made.set(0);
+        if let Some(slot) = self.made_ready.get(index as usize) {
+            slot.store(0, std::sync::atomic::Ordering::Release);
+        }
         if let Some(slot) = self.sampler_made.get(index as usize) {
             slot.store(0, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1593,20 +1639,35 @@ impl HostHeap {
 
     /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
+        if let Some(old) = self.replace_kept(index, resource) {
+            crate::host::retire(old);
+        }
+    }
+
+    /// Install the new hold before publishing the slot. A running submission
+    /// may still read the displaced resource, so the caller must retire it.
+    fn replace_kept(&self, index: u32, resource: Option<ID3D12Resource>) -> Option<ID3D12Resource> {
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
             crate::host::shown_after_let_go(resource, index, "kept by the slot");
         }
         if let Some(slot) = self.kept.get(index as usize) {
             let has = resource.is_some();
-            let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), resource);
-            self.mark_kept_dynamic(index, has);
-            // A running submission may still read the old resource through
-            // this slot.
-            if let Some(old) = old {
-                crate::host::retire(old);
+            let mut kept = slot.lock().unwrap_or_else(|e| e.into_inner());
+            // A mip range can change without replacing the resource. The
+            // existing reference already protects every reader of this slot.
+            if let (Some(old), Some(new)) = (&*kept, &resource)
+                && old == new
+            {
+                self.mark_kept_dynamic(index, true);
+                return None;
             }
+            let old = std::mem::replace(&mut *kept, resource);
+            drop(kept);
+            self.mark_kept_dynamic(index, has);
+            return old;
         }
+        None
     }
 
     /// Slot `index` now views `resource`. A slot that held it already is
@@ -1809,6 +1870,22 @@ impl HostHeap {
             }
             return None;
         }
+        // Original VODKA lock-free fast path for already-published draw slots:
+        // avoids serializing all translator threads on `self.made` mutex when
+        // the slot is unchanged (`for_draw && !again`).
+        #[cfg(not(feature = "diagnostics"))]
+        if for_draw && !again {
+            let [tag, i, generation] = super::read_record::<3>(handle);
+            if tag == VIEW_TAG {
+                let key = u64::from(generation) << 32 | u64::from(i);
+                if key != 0
+                    && self.made_ready[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
+                    && let Some(view) = view_at(i, generation)
+                {
+                    return Some(view);
+                }
+            }
+        }
         #[cfg(not(feature = "diagnostics"))]
         let mut made = self.made.lock(index);
         // For a draw, the wait is timed only when another thread holds
@@ -1917,9 +1994,7 @@ impl HostHeap {
                         });
                     }
                 }
-                made.set(0);
-                self.make_null(index);
-                self.note_buffer(index, None);
+                self.clear_stale(&mut made, index);
                 crate::texevents::not_shown(handle);
             } else if for_draw {
                 // Left for later and stale since: out of the sets and the stride table.
@@ -1956,6 +2031,7 @@ impl HostHeap {
                         // it ([`REMADE_AWAY`]).
                         if again && made.get() == key {
                             made.set(REMADE_AWAY);
+                            self.made_ready[index as usize].store(0, std::sync::atomic::Ordering::Release);
                             if let Some(slot) = self.sampler_made.get(index as usize) {
                                 slot.store(0, std::sync::atomic::Ordering::Relaxed);
                             }
@@ -2022,6 +2098,7 @@ impl HostHeap {
             if let Some(slot) = sampler_slot {
                 slot.store(0, std::sync::atomic::Ordering::Relaxed);
             }
+            self.made_ready[index as usize].store(0, std::sync::atomic::Ordering::Release);
             made.set(if later { 0 } else { key });
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
@@ -2088,11 +2165,22 @@ impl HostHeap {
             // read it later; a texture not copied yet is copied by then.
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
-            self.keep(index, kept.flatten().or(stand_in));
+            let displaced = self.replace_kept(index, kept.flatten().or(stand_in));
+            let published_key = made.get();
+            if published_key != 0 && published_key != REMADE_AWAY {
+                self.made_ready[index as usize].store(published_key, std::sync::atomic::Ordering::Release);
+            }
             if let Some(slot) = sampler_slot
                 && matches!(view, View::Sampler(_) | View::ConsoleSampler(_))
             {
-                slot.store(made.get(), std::sync::atomic::Ordering::Release);
+                slot.store(published_key, std::sync::atomic::Ordering::Release);
+            }
+            // The descriptor, its hold and both fast paths are now published.
+            // Keep the old reference locally until after unlocking, so neither
+            // the retirement queue nor a final COM release blocks this stripe.
+            drop(made);
+            if let Some(old) = displaced {
+                crate::host::retire(old);
             }
         }
         Some(view)
@@ -2487,27 +2575,31 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
 /// out: the unlock of the lock its maker holds, at every view made. So a
 /// dword is stored only when its slot's shift changes, and the table is
 /// never read back.
-pub(crate) struct Shifts {
+pub(crate) struct Shifts<B = ID3D12Resource> {
+    /// Backing resource owning the mapped memory at `card`, kept alive for as
+    /// long as any `Arc<Shifts>` (including `stage::REGION`) exists (larp #5488).
+    buffer: B,
     card: *mut u32,
     /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).
     held: Box<[std::sync::atomic::AtomicU8]>,
 }
-// SAFETY: the mapping stands for the run; a slot's dword has one writer at a
-// time ([`write_shift`]).
-unsafe impl Send for Shifts {}
+// SAFETY: `buffer` owns the mapping for as long as `Shifts` lives; a slot's
+// dword has one writer at a time ([`write_shift`]).
+unsafe impl Send for Shifts<ID3D12Resource> {}
 // SAFETY: as above.
-unsafe impl Sync for Shifts {}
+unsafe impl Sync for Shifts<ID3D12Resource> {}
 
 /// Shifts stored to a table, and those its slot held already (diagnostics
 /// builds).
 #[cfg(feature = "diagnostics")]
 static SHIFTS_SET: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-impl Shifts {
-    /// Over the table mapped at `card`: `SLOT_STRIDES_COUNT` dwords of zero.
-    fn new(card: *mut u32) -> Self {
+impl<B> Shifts<B> {
+    /// Over the table mapped at `card`, kept alive by `buffer`:
+    /// `SLOT_STRIDES_COUNT` dwords of zero.
+    fn new(buffer: B, card: *mut u32) -> Self {
         let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { card, held }
+        Self { buffer, card, held }
     }
 }
 
@@ -2515,7 +2607,7 @@ impl Shifts {
 /// holds a view that begins `shift` bytes early ([`HostHeap::set_shift`]).
 /// By the slot's one maker at a time: the thread a staging slot is with, a
 /// list's own slot, the title's writer of a slot of its heap.
-pub(super) fn write_shift(shifts: Option<&Shifts>, index: u32, shift: u32) {
+pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
         return;
@@ -2601,6 +2693,19 @@ fn buffer_view_ok(
 /// `width` bytes: the console lets a view reach past its buffer's end, the
 /// host refuses one (and the slot was left null: every read of it zero). A
 /// view with no element inside keeps its count (and is refused).
+/// Bytes a typed buffer view reaches past the last element the title gave
+/// it, within its host copy ([`elements_inside`] still bounds it there; owned
+/// copies are whole 64 KiB; larp #5522 — fixes stale fog/cloud tiles in open sky).
+const VIEW_SLACK: u64 = 4096;
+
+/// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
+fn with_slack(count: u32, element: u64) -> u32 {
+    if element == 0 || count == 0 {
+        return count;
+    }
+    count.saturating_add(u32::try_from(VIEW_SLACK / element).unwrap_or(0))
+}
+
 fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
     let room = (width / element.max(1)).saturating_sub(first);
     match u32::try_from(room) {
@@ -2827,8 +2932,9 @@ pub(super) fn fed_bytes(resource: &[u32; 14], desc: &[u32; 16]) -> Result<(u64, 
 /// [`buffer_srv`] on `shadow`, the copy of the title buffer `[address,
 /// address + len)`: the buffer of the host's on the element grid it was
 /// made on instead of the copy's own (a typed view off the copy's elements,
-/// `crate::shadow::Shadow::on_element`), and the bytes its raw view begins
-/// early by.
+/// `crate::shadow::Shadow::on_element`: the fed heap's heap, or a loose
+/// window's heap of its own for stride-12 views — issue #266), and the
+/// bytes its raw view begins early by.
 fn buffer_srv_on(
     shadow: &crate::shadow::Shadow,
     address: u64,
@@ -2878,8 +2984,8 @@ fn buffer_srv_on(
     let buffer = unsafe { &mut desc.Anonymous.Buffer };
     // The host buffer the view is made on: the copy, or for a typed view
     // not on an element of it, a buffer of the same bytes on the element's
-    // grid where the copy has one (`Shadow::on_element`: title memory in
-    // place, the fed heap), with its bytes.
+    // grid where the copy has one (`Shadow::on_element`: the fed heap, or
+    // a loose window's heap of its own), with its bytes.
     let mut on_grid: Option<(ID3D12Resource, u64)> = None;
     if window.is_none() {
         let mut start = offset;
@@ -2913,6 +3019,9 @@ fn buffer_srv_on(
     }
     let width = on_grid.as_ref().map_or_else(|| shadow.host_shape().0, |g| g.1);
     let unit = if window.is_some() { 4 } else { element };
+    if window.is_none() {
+        buffer.NumElements = with_slack(buffer.NumElements, unit);
+    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
@@ -3021,6 +3130,9 @@ fn buffer_uav(
     buffer.CounterOffsetInBytes = 0;
     let width = shadow.host_shape().0;
     let unit = if window.is_some() { 4 } else { element };
+    if window.is_none() {
+        buffer.NumElements = with_slack(buffer.NumElements, unit);
+    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0;
@@ -3076,6 +3188,10 @@ fn buffer_uav(
 pub(crate) fn in_texture(texture: &ID3D12Resource, words: &[u32; 10], at: usize, unordered: bool) -> bool {
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
+    in_texture_desc(&d, words, at, unordered)
+}
+
+fn in_texture_desc(d: &D3D12_RESOURCE_DESC, words: &[u32; 10], at: usize, unordered: bool) -> bool {
     let mips = u32::from(d.MipLevels).max(1);
     let depth = u32::from(d.DepthOrArraySize).max(1);
     let within = |first: u32, count: u32, of: u32| first < of && (count == u32::MAX || (count > 0 && count <= of - first));
@@ -3137,10 +3253,8 @@ pub(crate) fn view_words<T>(desc: &T) -> [u32; 10] {
 /// shortcut: such a view (sRGB of UNORM, say) reads without its
 /// conversion; cast with castable formats if colors come out wrong
 /// (counted by pair in the format views' line).
-fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordered: bool, casts: &[u32]) -> bool {
+fn fits(d: &D3D12_RESOURCE_DESC, mut format: Option<&mut DXGI_FORMAT>, unordered: bool, casts: &[u32]) -> bool {
     use crate::resource::{DEPTH_FORMATS, family};
-    // SAFETY: a live resource.
-    let d = unsafe { texture.GetDesc() };
     let allowed = if unordered {
         d.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0
     } else {
@@ -3393,6 +3507,9 @@ fn make_inner(
             let resource = *resource as crate::object::This;
             if let Some(copy) = crate::resource::host_copy(resource) {
                 let texture = &copy.texture;
+                // SAFETY: a live resource. Its immutable description serves
+                // both the format and the subresource checks.
+                let shape = unsafe { texture.GetDesc() };
                 // The title's views of textures with a stencil plane, as it
                 // describes them (format, dimension, component mapping, a
                 // pad, then first level, levels, plane): each distinct one
@@ -3401,8 +3518,7 @@ fn make_inner(
                 // "inside a room" bit from it).
                 #[cfg(feature = "diagnostics")]
                 {
-                    // SAFETY: a live resource.
-                    let own = unsafe { texture.GetDesc() }.Format.0;
+                    let own = shape.Format.0;
                     if matches!(own, 19..=22 | 44..=47) {
                         static SEEN: Mutex<Vec<(i32, Option<[u32; 10]>)>> = Mutex::new(Vec::new());
                         let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -3418,14 +3534,17 @@ fn make_inner(
                     }
                 }
                 let mut desc = desc.as_ref().map(srv_desc);
-                if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false, copy.casts()) {
+                if !fits(&shape, desc.as_mut().map(|d| &mut d.Format), false, copy.casts()) {
                     return None;
                 }
                 if let Some(d) = &desc
-                    && !in_texture(texture, &view_words(d), 4, false)
+                    && !in_texture_desc(&shape, &view_words(d), 4, false)
                 {
                     return None;
                 }
+                // A list already sent may read the slot: the texture must be
+                // resident before its view is there (`crate::residency`).
+                crate::residency::settle(texture);
                 // SAFETY: a live texture and a slot of our heap.
                 unsafe {
                     device.CreateShaderResourceView(
@@ -3485,14 +3604,17 @@ fn make_inner(
                 }
                 None => texture,
             };
-            if !fits(texture, desc.as_mut().map(|d| &mut d.Format), true, &[]) {
+            // SAFETY: the selected texture or its twin is live.
+            let shape = unsafe { texture.GetDesc() };
+            if !fits(&shape, desc.as_mut().map(|d| &mut d.Format), true, &[]) {
                 return None;
             }
             if let Some(d) = &desc
-                && !in_texture(texture, &view_words(d), 2, true)
+                && !in_texture_desc(&shape, &view_words(d), 2, true)
             {
                 return None;
             }
+            crate::residency::settle(texture);
             // SAFETY: a live texture and a slot of our heap.
             unsafe {
                 device.CreateUnorderedAccessView(
@@ -3605,13 +3727,16 @@ fn make_event_found(
         return None;
     };
     let mut desc = srv_desc(&words);
-    if !fits(texture, Some(&mut desc.Format), false, &[]) || !in_texture(texture, &view_words(&desc), 4, false) {
+    // SAFETY: the hosted texture stays live through descriptor construction.
+    let shape = unsafe { texture.GetDesc() };
+    if !fits(&shape, Some(&mut desc.Format), false, &[]) || !in_texture_desc(&shape, &view_words(&desc), 4, false) {
         #[cfg(feature = "diagnostics")]
         crate::nullviews::made(crate::nullviews::REFUSED);
         return None;
     }
     #[cfg(feature = "diagnostics")]
     crate::nullviews::made(if hosted.ready() { 0 } else { crate::nullviews::NOT_FILLED });
+    crate::residency::settle(texture);
     // SAFETY: a live texture and a slot of our heap.
     unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), at) };
     crate::shows::wrote(at, Some(texture), "as a view of a placed texture");
@@ -4098,6 +4223,37 @@ pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_texture_description_checks_format_mips_and_slices() {
+        let mut shape = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            MipLevels: 4,
+            DepthOrArraySize: 3,
+            ..Default::default()
+        };
+        let mut format = shape.Format;
+        assert!(fits(&shape, Some(&mut format), false, &[]));
+        let mut srv = [0; 10];
+        srv[1] = D3D12_SRV_DIMENSION_TEXTURE2DARRAY.0 as u32;
+        srv[4..8].copy_from_slice(&[2, 2, 1, 2]);
+        assert!(in_texture_desc(&shape, &srv, 4, false));
+        srv[5] = 3;
+        assert!(!in_texture_desc(&shape, &srv, 4, false));
+        srv[5] = u32::MAX;
+        assert!(in_texture_desc(&shape, &srv, 4, false));
+        srv[7] = 3;
+        assert!(!in_texture_desc(&shape, &srv, 4, false));
+
+        let mut uav = [0; 10];
+        uav[1] = D3D12_UAV_DIMENSION_TEXTURE2DARRAY.0 as u32;
+        uav[2..5].copy_from_slice(&[3, 2, 1]);
+        assert!(in_texture_desc(&shape, &uav, 2, true));
+        uav[2] = 4;
+        assert!(!in_texture_desc(&shape, &uav, 2, true));
+        shape.Flags = D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        assert!(!fits(&shape, Some(&mut format), false, &[]));
+    }
 
     #[test]
     fn recycling_only_takes_resources_from_allocated_slots() {

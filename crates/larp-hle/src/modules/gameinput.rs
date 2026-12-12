@@ -34,6 +34,9 @@ use crate::{HleExport, HleModule};
 pub(crate) mod menumouse;
 pub mod mnk;
 pub mod playstation;
+mod haptics;
+mod ps5_trigger;
+mod touchpad;
 pub(crate) use mnk::aim_settings;
 
 /// The F10 settings menu has the input.
@@ -158,6 +161,62 @@ impl LastInput {
             3 => Some(Self::PlayStationPad),
             _ => None,
         }
+    }
+}
+
+/// Returns `true` if any XInput controller (Xbox / XInput-compatible pad) is
+/// currently connected on slots 0..4. Used at startup so auto-switching prompts
+/// pick Xbox icons as the base icon movie instead of keyboard key caps.
+pub fn xinput_connected() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+        for slot in 0..4u32 {
+            // SAFETY: plain-data struct zeroed and filled by XInputGetState.
+            let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
+            if unsafe { XInputGetState(slot, &mut state) } == 0 {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
+/// dynamic light bar and USB PadHaptics hooks (ported from larpcity/larp
+/// #1525/#1380/#1672). Call once the title is mapped, before it runs.
+pub fn install_dualsense_triggers() {
+    #[cfg(windows)]
+    {
+        playstation::install_hook();
+        haptics::install();
+    }
+}
+
+/// Stops rumble and releases DualSense adaptive triggers on all open
+/// PlayStation pads (larpcity/larp#875); `true` when a pad was told to.
+pub fn stop_playstation_rumble() -> bool {
+    #[cfg(windows)]
+    {
+        playstation::stop_rumble()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Releases DualSense adaptive triggers, stops rumble on PlayStation pads and
+/// stops USB PadHaptics. Safe from any exit path, more than once.
+pub fn shutdown() {
+    #[cfg(windows)]
+    {
+        haptics::stop();
+        playstation::stop_rumble();
     }
 }
 
@@ -405,15 +464,47 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     let taken = menu::input_with_keys(held, anything, &raw_vks);
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
-    if taken { (PadState::default(), Vec::new()) } else { (pad, keys) }
+    mnk::update_pad_cursor(pad.pressed(), !raw_vks.is_empty());
+    let holding = larp_gpu::pipeline::holding_input();
+    larp_gpu::framewarp::set_menu_locked(taken || holding);
+    if taken {
+        (PadState::default(), Vec::new())
+    } else {
+        if !holding {
+            if larp_gpu::framewarp::active() {
+                larp_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
+            }
+            larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
+        }
+        (pad, keys)
+    }
 }
 
-/// While the layer makes the title's pipelines the title gets a pad at
-/// rest and no keys (`larp_gpu::pipeline::holding_input`): it stands at
-/// its menu, and its world starts with a press made after the last
-/// pipeline. The layer's own menu and keys are served before this.
-fn held_at_menu((pad, keys): (PadState, Vec<KeyState>)) -> (PadState, Vec<KeyState>) {
-    if larp_gpu::pipeline::holding_input() { (PadState::default(), Vec::new()) } else { (pad, keys) }
+/// Auto gives any connected host pad priority, including a remapper's
+/// virtual Xbox pad. Never read a PlayStation device already open in SDL
+/// a second time through HID, even when both sources are requested.
+fn use_native_hid(mode: playstation::Mode, pads: &[Option<PadState>; PADS], ps_slots: &[bool; PADS]) -> bool {
+    !ps_slots.iter().any(|&ps| ps)
+        && match mode {
+            playstation::Mode::Off => false,
+            playstation::Mode::Auto => pads.iter().all(Option::is_none),
+            playstation::Mode::Both => true,
+        }
+}
+
+#[test]
+fn native_hid_respects_remappers_and_sdl_playstation_devices() {
+    use playstation::Mode;
+    let mut pads = [None; PADS];
+    let mut ps_slots = [false; PADS];
+    assert!(use_native_hid(Mode::Auto, &pads, &ps_slots));
+    assert!(!use_native_hid(Mode::Off, &pads, &ps_slots));
+    // Even an idle virtual controller in a nonzero slot owns input in Auto.
+    pads[PADS - 1] = Some(PadState::default());
+    assert!(!use_native_hid(Mode::Auto, &pads, &ps_slots));
+    assert!(use_native_hid(Mode::Both, &pads, &ps_slots));
+    ps_slots[PADS - 1] = true;
+    assert!(!use_native_hid(Mode::Both, &pads, &ps_slots));
 }
 
 #[repr(C)]
@@ -480,8 +571,14 @@ impl Device {
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
-            rumble_motors: if index == PAD { 0x3 } else { 0 },
+            // Low and high frequency, plus the trigger motors when the
+            // DualSense hooks are on (their levels drive the trigger rumble
+            // fallback; larpcity/larp#1525).
+            rumble_motors: if index == PAD {
+                if playstation::hooks_enabled() { 0xF } else { 0x3 }
+            } else {
+                0
+            },
             ..Default::default()
         };
         Device {
@@ -670,7 +767,6 @@ impl Hub {
 
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
-        playstation::init();
         let hub = Hub::new(source);
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
@@ -698,9 +794,16 @@ impl Hub {
     fn rumble(&self) {
         let wanted = self.rumble.swap(0, Ordering::Relaxed);
         if wanted & RUMBLE_SET != 0 {
+            let (low, high) = ((wanted >> 16) as u16, wanted as u16);
             let mut rumbler = lock(&self.rumbler);
             for slot in 0..PADS {
-                rumbler(slot, (wanted >> 16) as u16, wanted as u16);
+                rumbler(slot, low, high);
+            }
+            drop(rumbler);
+            // PlayStation pads read over HID: their readers send the speeds
+            // with the next report (with the adaptive triggers and light bar).
+            for &id in PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                playstation::rumble(id, low, high);
             }
         }
     }
@@ -723,10 +826,19 @@ impl Hub {
             stats::poll_host(wait, typed.elapsed());
             (pads, ps_slots, keys)
         };
-        // Native Windows HID PlayStation fallback (USB + Bluetooth, zero SDL3 required):
-        // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
-        let sdl_has_ps = ps_slots.iter().any(|&p| p);
-        let hid_ps_pad = if sdl_has_ps { None } else { playstation::pad() };
+        let hid_ps_pad = if use_native_hid(playstation::mode(), &pads, &ps_slots) {
+            let mut pads = Vec::new();
+            playstation::pads_into(&mut pads);
+            *PS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = pads.iter().map(|&(id, _)| id).collect();
+            pads.first().map(|&(_, pad)| pad)
+        } else {
+            // A remapper may appear during rumble. The HID reader keeps
+            // sending the last speeds until told to stop.
+            for id in PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+                playstation::rumble(id, 0, 0);
+            }
+            None
+        };
         let any_ps_pressed = pads
             .iter()
             .zip(ps_slots.iter())
@@ -750,7 +862,7 @@ impl Hub {
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
         }
-        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
+        let (pad, keys) = menu_input(host_pad, perf_key(keys));
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);
@@ -797,11 +909,17 @@ impl State {
     fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        // One hold decision covers the whole poll. Keep sampling the mouse to
+        // track releases, but a menu click must not start the world while
+        // the layer compiles pipelines, even on the last poll of the hold.
+        let holding = larp_gpu::pipeline::holding_input();
+        let (pad, keys) = if holding { (PadState::default(), Vec::new()) } else { (pad, keys) };
         // The keyboard's and mouse's presses on the pad: from bindings.ini
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
         let typed = match mnk::sample(&keys) {
+            _ if holding => PadState::default(),
             Some(pad) => pad,
             None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
             None => fallback(&keys),
@@ -1291,12 +1409,15 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index != PAD {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
+    if playstation::enabled() {
+        playstation::set_levels(left_trigger, right_trigger);
+    }
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
@@ -1309,6 +1430,10 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
 }
 
 const RUMBLE_SET: u64 = 1 << 32;
+
+/// The connection ids of the PlayStation pads read over HID at the last poll
+/// (their rumble goes to them by id).
+static PS_IDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
         slot = format_args!("{SLOT:#x}"),
@@ -1646,7 +1771,7 @@ mod host {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {
-            GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
+            GetWindowThreadProcessId(larp_gpu::foreground_window() as _, &mut process);
             process == GetCurrentProcessId()
         }
     }

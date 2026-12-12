@@ -210,7 +210,7 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
 /// sizes differ, or one sufficiently large domain when equal-sized L3 caches
 /// span multiple CCDs; otherwise all of that class. `None` where the host
 /// does not describe its cores or has several processor groups.
-fn better() -> Option<u64> {
+fn better() -> Option<(u64, u64)> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
@@ -226,7 +226,9 @@ fn better() -> Option<u64> {
         .filter(|cache| cache.1 & fast != 0)
         .collect();
     let under = largest_cache_mask(&caches, fast);
-    Some(if under & fast != 0 { under & fast } else { fast })
+    let preferred = if under & fast != 0 { under & fast } else { fast };
+    // A second equal-class cache domain is not an efficiency core.
+    Some((preferred, fast))
 }
 
 /// What `LARP_CORES` asks for (the module's text).
@@ -309,10 +311,74 @@ fn boost_process_scheduling() {
 /// once, before any title code runs.
 pub fn start() {
     boost_process_scheduling();
-    if bound_to().is_some() {
+    if let Some(mask) = bound_to() {
+        larp_gpu::set_frame_threads(mask.count_ones() as usize);
         larp_gpu::on_frame_thread(frame_thread);
+        if background_ecores_mask().is_some() {
+            larp_gpu::on_background_thread(bind_background_ecores);
+        }
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
+    }
+}
+
+static BACKGROUND_MASK: AtomicU64 = AtomicU64::new(0);
+fn spare_cores(allowed: u64, fast: u64) -> u64 {
+    let slow = allowed & !fast;
+    if slow.count_ones() >= 4 && (allowed & fast).count_ones() >= 4 { slow } else { 0 }
+}
+
+fn background_ecores_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_BG_ECORES").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "OFF" | "FALSE")
+        )
+    })
+}
+
+fn background_ecores_mask() -> Option<usize> {
+    if !background_ecores_enabled() {
+        return None;
+    }
+    let bg = BACKGROUND_MASK.load(Relaxed);
+    if bg.count_ones() >= 4 {
+        Some(bg as usize)
+    } else {
+        None
+    }
+}
+
+/// Number of background E-cores available for offload (0 when disabled or non-hybrid).
+pub(crate) fn background_ecores_count() -> usize {
+    background_ecores_mask().map_or(0, |m| m.count_ones() as usize)
+}
+
+/// Binds (`ecores_only = true`) or unbinds (`false`) the current background worker
+/// thread onto non-frame E-cores so background decompression/compiles never preempt
+/// P-core title/render threads on hybrid CPUs (e.g. i5-14600KF 6P+8E).
+pub(crate) fn bind_background_ecores(ecores_only: bool) {
+    let Some(bg_mask) = background_ecores_mask() else { return };
+    // Restore the worker's original affinity on bulk loads. Its inherited
+    // mask may be narrower than the process-wide mask.
+    thread_local! { static OLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let previous = OLD.get();
+    if ecores_only == (previous != 0) { return; }
+    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+    let old = set(current_thread(), if ecores_only { bg_mask } else { previous });
+    if old == 0 {
+        tracing::debug!("thread placement: background affinity request declined");
+        return;
+    }
+    OLD.set(if ecores_only { old } else { 0 });
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ecores_only && !LOGGED.swap(true, Relaxed) {
+        tracing::info!(
+            ecores = listed(bg_mask as u64),
+            count = bg_mask.count_ones(),
+            "thread placement: background decompression & in-world pipeline workers offloaded to E-cores (LARP_BG_ECORES=1)"
+        );
     }
 }
 
@@ -333,7 +399,7 @@ fn chosen() -> Option<usize> {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
         return None;
     }
-    let Some(better) = better() else {
+    let Some((better, fast)) = better() else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return None;
     };
@@ -346,12 +412,12 @@ fn chosen() -> Option<usize> {
         );
         return None;
     }
+    BACKGROUND_MASK.store(spare_cores(allowed as u64, fast), Relaxed);
     tracing::info!(
         bound = listed(wanted),
         free = listed(allowed as u64),
-        "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
-         as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
-         libraries' threads) runs on all of the process's processors"
+        background = ?background_ecores_mask().map(|m| listed(m as u64)),
+        "thread placement: selected title and background processors"
     );
     Some(wanted as usize)
 }
@@ -642,6 +708,55 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
+/// Caps title thread priority requests on 6-core/12-thread and smaller CPUs
+/// (`LARP_TITLE_PRIORITY_MAX`, default `1` = `THREAD_PRIORITY_ABOVE_NORMAL` on
+/// <=12 logical processors, unclamped on larger CPUs; MiniXS #501).
+fn title_priority_max() -> Option<i32> {
+    static MAX: OnceLock<Option<i32>> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        if let Ok(raw) = std::env::var("LARP_TITLE_PRIORITY_MAX") {
+            let s = raw.trim();
+            if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            if let Ok(v) = s.parse::<i32>() {
+                tracing::info!(max_priority = v, "title thread priority cap set via LARP_TITLE_PRIORITY_MAX");
+                return Some(v.clamp(-2, 15));
+            }
+        }
+        let logical = bound_to()
+            .map(|m| m.count_ones() as usize)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get()));
+        if logical <= 12 {
+            tracing::info!(
+                max_priority = 1,
+                logical,
+                "title thread priority capped at ABOVE_NORMAL (+1) on <=12T bound/logical pool (MiniXS #501; LARP_TITLE_PRIORITY_MAX=off disables)"
+            );
+            Some(1)
+        } else {
+            None
+        }
+    })
+}
+
+/// Clamps non-realtime title `SetThreadPriority` requests to [`title_priority_max`]
+/// so high-priority Xbox worker threads cannot starve D3D12/submit threads on 6C/12T,
+/// while ALWAYS preserving `THREAD_PRIORITY_TIME_CRITICAL` (`>= 15`) so the title's
+/// real-time audio mixer never drops below audio priority (fixes v0.5.0 audio crackle).
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+    let clamped = if priority >= THREAD_PRIORITY_TIME_CRITICAL {
+        priority
+    } else {
+        match title_priority_max() {
+            Some(max_p) if priority > max_p => max_p,
+            _ => priority,
+        }
+    };
+    host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, clamped)
+}
+
 /// Keeps Windows wake boosts active when the title tries to disable them.
 pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
     static KEEP: OnceLock<bool> = OnceLock::new();
@@ -669,6 +784,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(SetThreadGroupAffinity),
             hle_export!(SetThreadAffinityMask),
             hle_export!(CreateThread),
+            hle_export!(SetThreadPriority),
             hle_export!(SetProcessPriorityBoost),
         ],
     }
@@ -677,6 +793,14 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+
+    #[test]
+    fn background_affinity_respects_classes_and_process_restrictions() {
+        assert_eq!(super::spare_cores(0xffff, 0x0fff), 0xf000);
+        assert_eq!(super::spare_cores(0x7fff, 0x0fff), 0);
+        assert_eq!(super::spare_cores(0xffff, 0xffff), 0);
+        assert_eq!(super::spare_cores(0xf001, 0x0fff), 0);
+    }
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {

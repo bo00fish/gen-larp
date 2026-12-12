@@ -33,6 +33,9 @@ pub enum Target {
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// Native experimental Frame Warp & Async Reprojection (`larp_gpu::framewarp`):
+    /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
+    FrameWarp,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -78,6 +81,13 @@ pub enum Target {
     DisplayMode,
     /// HDR10 output (`larp_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
     Hdr,
+    /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
+    /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
+    DrawScale,
+    /// Live ambient & scenario pedestrian crowd density multiplier (`larp_hle::population`).
+    CrowdDensity,
+    /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
+    TrafficDensity,
 }
 
 impl Target {
@@ -94,6 +104,7 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
+            Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -104,6 +115,7 @@ impl Target {
             Target::CinematicGrade => Some("off"),
             Target::NeuralLevel => Some("off"),
             Target::NeuralTune(_) => Some("auto"),
+            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -111,9 +123,10 @@ impl Target {
     /// of the layer's own options).
     pub const fn in_block(self) -> bool {
         match self {
-            Target::Field { .. } | Target::OutputSize { .. } => true,
+            Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
             | Target::Upscaler
             | Target::DlssPreset
             | Target::Sharpening
@@ -128,7 +141,9 @@ impl Target {
             | Target::Hdr
             | Target::CinematicGrade
             | Target::NeuralLevel
-            | Target::NeuralTune(_) => false,
+            | Target::NeuralTune(_)
+            | Target::CrowdDensity
+            | Target::TrafficDensity => false,
         }
     }
 }
@@ -161,6 +176,56 @@ pub const fn size(width: u32, height: u32) -> f64 {
 pub fn size_of(v: f64) -> (u32, u32) {
     let n = v as u64;
     ((n >> 16) as u32, (n & 0xFFFF) as u32)
+}
+
+/// The output sizes in the title's own fixed mode list (all 16:9). Any
+/// other size of the Resolution option needs `larp-ultrawide`'s
+/// any-resolution patches to be shown at that size.
+pub const TITLE_SIZES: [(u32, u32); 5] = [
+    (3840, 2160),
+    (2560, 1440),
+    (1920, 1080),
+    (1664, 936),
+    (1280, 720),
+];
+
+/// Whether the title lists `(width, height)` itself ([`TITLE_SIZES`]).
+pub fn title_lists(width: u32, height: u32) -> bool {
+    TITLE_SIZES.contains(&(width, height))
+}
+
+/// The largest the title's UI plane (its second set of back buffers) gets
+/// for a `width` x `height` output, for the back-buffer budget: 3840x2160
+/// for the sizes it lists; for any other, the size `larp-ultrawide` lays
+/// the UI out at (4K proportions: at least 3840x2160 both ways, so
+/// 3840x2400 at 16:10), which on Series S its patches size the plane's
+/// target to. (`uiResolution` itself stays 3840x2160: `larp_hle`
+/// `ui_layout`.)
+pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
+    if width == 0 || height == 0 || title_lists(width, height) {
+        return (3840, 2160);
+    }
+    let (w, h) = (f64::from(width), f64::from(height));
+    let k = (2160.0 / h)
+        .max(3840.0 / w)
+        .max(1.0)
+        .min(16384.0 / w.max(h));
+    if (k - 1.0).abs() <= 1e-3 {
+        return (width, height);
+    }
+    ((w * k).round() as u32, (h * k).round() as u32)
+}
+
+/// The size a `LARP_RESOLUTION`-style text names, if it is one of the
+/// Resolution option's choices (case ignored, e.g. `2560x1600`).
+pub fn output_choice(text: &str) -> Option<(u32, u32)> {
+    let def = SETTINGS
+        .iter()
+        .find(|s| matches!(s.target, Target::OutputSize { .. }))?;
+    def.choices
+        .iter()
+        .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+        .map(|c| size_of(c.value))
 }
 
 /// When a changed value reaches the game.
@@ -226,6 +291,12 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// Parsed and preserved in settings.ini, never listed by either settings UI.
+    pub const fn ini_only(&self) -> bool {
+        matches!(self.target, Target::FrameWarp)
+    }
+
+
     /// Whether the option is given at the launch alone, by its environment
     /// variable: the output size, which the launcher passes through
     /// `LARP_RESOLUTION` instead of writing into `settings.ini`.
@@ -251,6 +322,32 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+const DRAW_SCALE: &[Choice] = &[
+    c("20%", 0.20),
+    c("30%", 0.30),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("60%", 0.60),
+    c("70%", 0.70),
+    c("80%", 0.80),
+    c("90%", 0.90),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
+const DENSITY_SCALE: &[Choice] = &[
+    c("0%", 0.0),
+    c("10%", 0.10),
+    c("25%", 0.25),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("65%", 0.65),
+    c("75%", 0.75),
+    c("85%", 0.85),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
 
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
@@ -282,17 +379,25 @@ pub const SETTINGS: &[Setting] = &[
         about: "Output size the title renders at: its window, its back buffers and the targets sized from the output (the render size is a part of it).",
         // video.resolutionFullscreen: frame_settings_fill_device_cfg copies
         // it into the device config and takes the mode of that size from
-        // the title's own fixed list (these five sizes; one not in it
+        // the title's own fixed list ([`TITLE_SIZES`]; one not in it
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size.
+        // buffers again for a changed size. The 16:10 sizes are not in
+        // that list: `apps/larp` starts `larp-ultrawide`'s any-resolution
+        // patches for them, which put the size in the list and give the
+        // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("3840x2400", size(3840, 2400)),
             c("3840x2160", size(3840, 2160)),
+            c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
+            c("1680x1050", size(1680, 1050)),
             c("1664x936", size(1664, 936)),
+            c("1280x800", size(1280, 800)),
             c("1280x720", size(1280, 720)),
         ],
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
@@ -328,6 +433,7 @@ pub const SETTINGS: &[Setting] = &[
         // every apply.
         target: field(0x660, Kind::U32),
         choices: &[
+            c("20", 20.0),
             c("30", 30.0),
             c("40", 40.0),
             c("60", 60.0),
@@ -344,9 +450,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "NVIDIA DLSS, DLSS 5 (DLSS plus NVIDIA's neural rendering; needs nvngx_dlssnr.dll in the dlss5 folder, see its README, and a restart), AMD FSR, or Off.",
+        about: "NVIDIA DLSS, DLSS 5 (DLSS plus NVIDIA's neural rendering; needs nvngx_dlssnr.dll in the dlss5 folder, see its README, and a restart), AMD FSR, Intel XeSS, or Off.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("dlss5", 3.0), c("fsr", 2.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("dlss5", 4.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -442,9 +548,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (through NVIDIA Streamline, which shows and paces them; RTX 40 and 50 cards) or AMD FSR's (any card; shown by the layer). Either works with either upscaler.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
     },
@@ -457,6 +563,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("LARP_REFLEX"),
+    },
+    Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp (Experimental)",
+        about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/ or streamline/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
+        target: Target::FrameWarp,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "texture_detail",
@@ -597,6 +713,36 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("auto", -1.0), c("0", 0.0), c("0.25", 0.25), c("0.38", 0.38), c("0.5", 0.5), c("0.6", 0.6), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5)],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "draw_scale",
+        page: Page::Picture,
+        label: "Draw distance scale",
+        about: "Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live.",
+        target: Target::DrawScale,
+        choices: DRAW_SCALE,
+        when: When::Now,
+        env: Some("LARP_DRAW_SCALE"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load (1.0.2.1).",
+        target: Target::CrowdDensity,
+        choices: DENSITY_SCALE,
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load (1.0.2.1).",
+        target: Target::TrafficDensity,
+        choices: DENSITY_SCALE,
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
     },
     Setting {
         key: "scaling_mode",
@@ -797,6 +943,46 @@ mod tests {
             }
         }
         lines
+    }
+
+    #[test]
+    fn resolution_offers_the_titles_sizes_and_16_10_ones() {
+        let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
+        let sizes: Vec<(u32, u32)> = def.choices.iter().map(|c| size_of(c.value)).collect();
+        for (w, h) in TITLE_SIZES {
+            assert!(sizes.contains(&(w, h)), "{w}x{h}");
+            assert!(title_lists(w, h));
+        }
+        for c in def.choices {
+            let (w, h) = size_of(c.value);
+            assert_eq!(c.text, format!("{w}x{h}"));
+            assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
+            // Every size the title does not list is 16:10, inside
+            // larp-ultrawide's range (640-7680 x 360-4320).
+            if !title_lists(w, h) {
+                assert_eq!(w * 10, h * 16, "{w}x{h}");
+                assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
+            }
+        }
+        assert_eq!(ui_plane(2560, 1600), (3840, 2400));
+        assert_eq!(ui_plane(1920, 1200), (3840, 2400));
+        assert_eq!(ui_plane(3840, 2400), (3840, 2400));
+        assert_eq!(ui_plane(1920, 1080), (3840, 2160));
+        assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
+        assert!(!title_lists(2560, 1600));
+        assert_eq!(output_choice("3440x1440"), None);
+    }
+
+    #[test]
+    fn native_mode_and_series_s_help_fit_the_menu() {
+        let mode = SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
+        assert!(lines(mode.about, 74) <= 2);
+        for size in ["1920x1080", "2560x1440"] {
+            assert!(output_choice(size).is_some());
+        }
+        // GEN-LARP names the full-size mode "dlaa" (its launcher writes that name).
+        assert!(mode.choices.iter().any(|c| c.text == "dlaa" && c.value == 1.0));
+        assert!(mode.choices.iter().any(|c| c.text == "quality" && c.value == 2.0 / 3.0));
     }
 
     #[test]

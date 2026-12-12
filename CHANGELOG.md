@@ -1,5 +1,17 @@
 # Changelog
 
+## GEN-LARP 0.1.15 — VODKA 0.6.3's speed inside, play from the launcher's page, PGO build
+
+- **VODKA 0.6.3's engine work merged in:** submit-ahead queues, the fed graphics heap, fence waits, pipeline building, Reflex and frame generation fixes from VODKA 0.6.3, with everything GEN-LARP adds kept (presets, cinematic filters, DLSS 5, the F10 menu groups). XeSS joins the upscalers, and VODKA's crowd and traffic settings are in the menu.
+- **Built with PGO**, as VODKA's own release is: the engine is optimized from a profile of real play, for less CPU time in heavy places.
+- **Play turns into a loading bar:** pressing Play no longer opens a page of its own. The button widens into a PS5-style bar with the step, the percentage and a spinner, and the launcher can still be used while the shaders and pipelines are made.
+- **The game opens where the launcher is:** the game's window is made hidden at the launcher's place and size, and shows there only when everything is ready; the launcher and its music fade out under it, and come back when the game ends. Alt+Enter still goes to the whole screen.
+- **Your own music:** put `cover-music.mp3` in the `launcher` folder to hear it from when the game's cover is chosen, and `shader-music.mp3` for while the game is prepared. GEN-LARP ships no music.
+- **Overlay:** the VRAM figure in the top bar shows the memory used again (it showed the word "used").
+- **Fixes:** the title's fence wait is installed once (it was tried twice); the back-buffer budget is recognised when the UI pool patch already set it, so DLSS's render pools are made at the right time; the check for presents that need not wait for the screen is asked of Windows before Streamline.
+- **Less overhead:** the per-frame timing for the logs (`LARP_CARD_TIMES`) is off by default.
+- **Note:** the shader translator changed, so the first start after updating translates the shaders and builds the pipelines again, once. It can take a long while; the next starts are quick.
+
 ## GEN-LARP 0.1.14 — Presets that really change things, fewer freezes, faster city
 
 - **Presets now change the whole picture:** Low, Medium, High, Stable and Ultra set 37 more settings: shadows, lighting, reflections, water, particles, hair, decals and texture quality, together with object distance, small-object culling, grass, trees and tree tessellation (work the processor does every frame). Low and Medium now give real speed and less memory; Ultra is the full look.

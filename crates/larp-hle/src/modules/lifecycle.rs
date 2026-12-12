@@ -73,6 +73,24 @@ pub extern "system" fn CreateWindowExW(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
+    if let Some(e) = embed(parent, style, ex_style, width, height) {
+        // SAFETY: the title's own arguments, made a child of the launcher's window.
+        let hwnd = unsafe {
+            wm::CreateWindowExW(e.ex_style, class, name, e.style, 0, 0, 0, 0, e.parent, menu, instance, param)
+        };
+        if !hwnd.is_null() {
+            if e.parent.is_null() {
+                // Hidden (cloaked by `hook`) until the game is ready.
+                hook(hwnd);
+                larp_gpu::place_in_launcher(hwnd as usize);
+            } else {
+                larp_gpu::set_embedded(hwnd as usize);
+                hook(hwnd);
+            }
+            return hwnd;
+        }
+        tracing::warn!("launcher: the title's window could not be made inside the launcher's; it gets its own");
+    }
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
@@ -82,6 +100,54 @@ pub extern "system" fn CreateWindowExW(
     };
     hook(hwnd);
     hwnd
+}
+
+/// How the title's main window is made inside GEN-LARP's launcher.
+struct Embed {
+    parent: HWND,
+    style: u32,
+    ex_style: u32,
+}
+
+/// GEN-LARP: the title's main window (its first top-level window the size of
+/// a picture) is made a child of the launcher's window (`GEN_LARP_PARENT`),
+/// with no frame, at no size: the launcher's own screen shows until the
+/// title is ready, then the window grows over it (`larp_gpu` `fill_launcher`).
+fn embed(parent: HWND, style: u32, ex_style: u32, width: i32, height: i32) -> Option<Embed> {
+    let launcher = larp_gpu::embed_parent();
+    let main = parent.is_null() && style & wm::WS_CHILD == 0 && width >= 640 && height >= 360;
+    let here = launcher == 0 && larp_gpu::launcher_rect().is_some();
+    if (launcher == 0 && !here) || !main || larp_gpu::embedded() != 0 || larp_gpu::in_place() != 0 {
+        return None;
+    }
+    let frame = wm::WS_POPUP
+        | wm::WS_CAPTION
+        | wm::WS_THICKFRAME
+        | wm::WS_SYSMENU
+        | wm::WS_MINIMIZEBOX
+        | wm::WS_MAXIMIZEBOX
+        | wm::WS_MINIMIZE
+        | wm::WS_MAXIMIZE;
+    let edges = wm::WS_EX_APPWINDOW
+        | wm::WS_EX_TOPMOST
+        | wm::WS_EX_WINDOWEDGE
+        | wm::WS_EX_CLIENTEDGE
+        | wm::WS_EX_DLGMODALFRAME
+        | wm::WS_EX_STATICEDGE;
+    // Where the launcher is: a window of its own, with no frame, the
+    // launcher's place and size (`larp_gpu::place_in_launcher`).
+    if here {
+        return Some(Embed {
+            parent: std::ptr::null_mut(),
+            style: (style & !frame) | wm::WS_POPUP | wm::WS_VISIBLE,
+            ex_style: (ex_style & !edges) | wm::WS_EX_APPWINDOW,
+        });
+    }
+    Some(Embed {
+        parent: launcher as HWND,
+        style: (style & !frame) | wm::WS_CHILD | wm::WS_CLIPSIBLINGS | wm::WS_VISIBLE,
+        ex_style: ex_style & !edges,
+    })
 }
 
 /// See [`CreateWindowExW`].
@@ -99,6 +165,24 @@ pub extern "system" fn CreateWindowExA(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
+    if let Some(e) = embed(parent, style, ex_style, width, height) {
+        // SAFETY: the title's own arguments, made a child of the launcher's window.
+        let hwnd = unsafe {
+            wm::CreateWindowExA(e.ex_style, class, name, e.style, 0, 0, 0, 0, e.parent, menu, instance, param)
+        };
+        if !hwnd.is_null() {
+            if e.parent.is_null() {
+                // Hidden (cloaked by `hook`) until the game is ready.
+                hook(hwnd);
+                larp_gpu::place_in_launcher(hwnd as usize);
+            } else {
+                larp_gpu::set_embedded(hwnd as usize);
+                hook(hwnd);
+            }
+            return hwnd;
+        }
+        tracing::warn!("launcher: the title's window could not be made inside the launcher's; it gets its own");
+    }
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
@@ -314,6 +398,8 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // Release stiff DualSense triggers and stop pad rumble before ending.
+    super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
     // SAFETY: ends this process, as the console ends a suspended title.

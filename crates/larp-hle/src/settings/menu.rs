@@ -162,7 +162,9 @@ impl Default for Menu {
 /// locked.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let Some(group) = page.checked_sub(FIRST_GROUP).filter(|g| *g < groups::GROUPS.len()) else { return Vec::new() };
-    let mut list: Vec<usize> = (0..s.opts.len()).filter(|&i| groups::of(s.opts[i].def.key).0 == group).collect();
+    let mut list: Vec<usize> = (0..s.opts.len())
+        .filter(|&i| groups::of(s.opts[i].def.key).0 == group && !s.opts[i].def.ini_only())
+        .collect();
     // What is given at the launch alone first.
     list.sort_by_key(|&i| !s.opts[i].def.at_launch());
     list
@@ -174,6 +176,27 @@ fn index(pick: Pick) -> usize {
 
 fn pick(index: usize) -> Pick {
     index.checked_sub(1)
+}
+
+/// Hide Native when the active profile, output or backend cannot use it.
+/// Recheck on confirmation too, in case the backend changed while editing.
+fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
+    matches!(def.target, Target::UpscalerScale)
+        && pick(index).is_some_and(|i| def.choices[i].value == 1.0)
+        && !larp_gpu::dlss::native_available()
+}
+
+/// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
+/// the menu leaves out.
+fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: usize) -> usize {
+    let mut at = from;
+    for _ in 0..n {
+        at = (at + step) % n;
+        if !hidden(def, at) {
+            break;
+        }
+    }
+    at
 }
 
 /// The menu's share of a poll of the input (without raw keyboard keys).
@@ -565,11 +588,12 @@ fn act_on(s: &mut State, act: u32) {
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
-        let n = s.opts[o].def.choices.len() + 1;
+        let def = s.opts[o].def;
+        let n = def.choices.len() + 1;
         let tried = if act & (UP | LEFT) != 0 {
-            Some((e + n - 1) % n)
+            Some(step_choice(def, e, n - 1, n))
         } else if act & (DOWN | RIGHT) != 0 {
-            Some((e + 1) % n)
+            Some(step_choice(def, e, 1, n))
         } else {
             None
         };
@@ -584,7 +608,9 @@ fn act_on(s: &mut State, act: u32) {
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
             s.menu.edit_from = None;
-            change(s, o, pick(e));
+            if !hidden(def, e) {
+                change(s, o, pick(e));
+            }
         } else if act & BACK != 0 {
             s.menu.edit = None;
             if let Some((_, from)) = s.menu.edit_from.take() {
@@ -610,7 +636,17 @@ fn act_on(s: &mut State, act: u32) {
                     "Fixed by {var} in the environment: not changed here."
                 ))
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+            None => {
+                let opt = &s.opts[o];
+                let current = index(opt.wanted);
+                // A saved Native may have come from a different profile.
+                // Open on the effective choice without overwriting the file.
+                s.menu.edit = Some(if hidden(opt.def, current) {
+                    index(opt.def.choices.iter().position(|c| c.text == "quality"))
+                } else {
+                    current
+                });
+            }
         }
     } else if act & BACK != 0 {
         close(s);

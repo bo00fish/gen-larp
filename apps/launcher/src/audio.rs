@@ -37,6 +37,8 @@ pub enum Sound {
 pub enum Track {
     Menu,
     Shaders,
+    /// The game's own track, from when its cover is first in focus.
+    Cover,
 }
 
 pub struct Audio {
@@ -142,6 +144,17 @@ impl Audio {
         self.sink.mixer().add(source);
     }
 
+    /// Whether `track`'s file is there (the player puts some of them in).
+    pub fn has(&self, track: Track) -> bool {
+        self.assets
+            .join(match track {
+                Track::Menu => "menu-music.mp3",
+                Track::Shaders => "shader-music.mp3",
+                Track::Cover => "cover-music.mp3",
+            })
+            .is_file()
+    }
+
     /// Plays `track` (looped, faded in), or nothing with `None` or muted.
     pub fn music(&mut self, track: Option<Track>) {
         let track = track.filter(|_| !self.muted);
@@ -155,6 +168,7 @@ impl Audio {
         let file = self.assets.join(match track {
             Track::Menu => "menu-music.mp3",
             Track::Shaders => "shader-music.mp3",
+            Track::Cover => "cover-music.mp3",
         });
         let Ok(f) = std::fs::File::open(&file) else { return };
         let Ok(decoder) = Decoder::new_looped(std::io::BufReader::new(f)) else { return };

@@ -1192,7 +1192,9 @@ fn paint_perf_pill(pm: &mut Pixmap, fonts: &mut Fonts, k: f32, panel: &super::Pa
         parts.push(Part { label: "RAM", value: first(&v), unit: "GB", warn: false });
     }
     if let Some((v, warn)) = line("VRAM") {
-        parts.push(Part { label: "VRAM", value: first(&v), unit: "GB", warn });
+        // The VRAM row reads "used 9.8  target 10.4 GB": its first number.
+        let used = v.split_whitespace().find(|w| w.parse::<f64>().is_ok()).unwrap_or("-").to_owned();
+        parts.push(Part { label: "VRAM", value: used, unit: "GB", warn });
     }
     paint_pill(pm, fonts, k, y, &parts, None)
 }

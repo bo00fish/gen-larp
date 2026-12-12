@@ -165,7 +165,14 @@ fn promoted(wanted: u8, dlss_frames: bool) -> u8 {
 
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
-    let wanted = effective();
+    let wanted = wanted_now();
+    if crate::xefg::on() && !reflex_with_xefg() {
+        return if WANTED.load(Relaxed) != Mode::Off as u8 {
+            "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
+        } else {
+            String::new()
+        };
+    }
     if wanted != WANTED.load(Relaxed) {
         return "On while DLSS frame generation is on: it needs Reflex.".to_owned();
     }
@@ -179,6 +186,14 @@ pub fn status() -> String {
     }
 }
 
+/// `LARP_REFLEX_WITH_XEFG=1` overrides the automatic pause of NVAPI Reflex while
+/// Intel XeSS Frame Generation (which runs its own XeLL pacer and doubles DXGI
+/// presents) is active.
+fn reflex_with_xefg() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|v| v == "1"))
+}
+
 /// Where the calls go: Streamline's where it is set up
 /// (`crate::streamline`: DLSS frame generation needs Reflex to go through
 /// it), else NVAPI's.
@@ -188,10 +203,36 @@ enum Backend {
     Streamline,
 }
 
+/// Effective Reflex mode:
+/// - While Intel XeSS FG is active (running its own XeLL pacer on a proxy swap
+///   chain), pause raw NVAPI Reflex so the two sleepers do not fight over
+///   mismatched DXGI present counts (#224).
+/// - While NVIDIA DLSS Frame Generation through Streamline is enabled, promote
+///   `Off` to `On` because DLSS-G requires Reflex.
+fn wanted_now() -> u8 {
+    let wanted = WANTED.load(Relaxed);
+    if crate::xefg::on() && !reflex_with_xefg() {
+        if wanted != Mode::Off as u8 {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::info!(
+                    "Reflex: paused while XeSS frame generation uses Intel XeLL (set LARP_REFLEX_WITH_XEFG=1 to force both)"
+                );
+            }
+        }
+        return Mode::Off as u8;
+    }
+    if wanted == Mode::Off as u8 && crate::streamline::active() && crate::dlssfg::dlss_wanted() {
+        Mode::On as u8
+    } else {
+        wanted
+    }
+}
+
 /// The calls while the mode is on. A change of what is asked for is given
 /// to the driver first.
 fn api() -> Option<Backend> {
-    let wanted = effective();
+    let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
@@ -427,6 +468,7 @@ pub fn tick_begin() {
             REFUSED.fetch_add(1, Relaxed);
         }
         let slept = before.elapsed().as_micros() as u64;
+        crate::host::note_hitch_us(crate::host::HITCH_REFLEX, slept);
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
@@ -450,8 +492,10 @@ pub fn tick_end() {
 /// a tick's second flip, nothing.
 pub fn frame_built() {
     let frame = TICK.load(Relaxed);
-    if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
-        NOT_BEGUN.fetch_add(1, Relaxed);
+    if frame != 0 {
+        if FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
+            NOT_BEGUN.fetch_add(1, Relaxed);
+        }
     }
 }
 

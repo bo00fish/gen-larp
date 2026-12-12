@@ -44,6 +44,7 @@ pub mod pager;
 pub mod pieces;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
+mod detile_gpu;
 mod bufobj;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
 pub mod slotfree;
@@ -55,11 +56,14 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+pub mod framewarp;
 pub mod rr;
 pub(crate) mod mip_bias;
 pub mod cinematic;
 pub mod ffx;
 pub mod fsr;
+pub mod xess;
+pub mod xefg;
 mod fsrfg;
 pub mod capture;
 pub mod console;
@@ -95,6 +99,7 @@ pub mod list;
 mod loopreport;
 pub mod object;
 pub mod overlay;
+mod perf_flags;
 pub mod pipeline;
 mod primitive;
 pub mod query;
@@ -103,6 +108,7 @@ mod queues;
 pub mod reflex;
 pub mod streamline;
 pub mod regions;
+mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
@@ -140,8 +146,9 @@ pub mod wcdemand;
 mod writers;
 
 pub use host::{
-    launcher_cloak,
-    alt_enter, ask_display_mode, display_mode_status, on_every_report, on_failure, on_frame_thread,
+    launcher_cloak, embed_parent, embedded, set_embedded, foreground_window, launcher_rect, in_place, place_in_launcher,
+    alt_enter, ask_display_mode, display_mode_status, on_background_thread, on_every_report,
+    on_failure, on_frame_thread, set_frame_threads,
     on_report, on_window_input, window_input,
 };
 pub use hostmem::title_wc_heap;

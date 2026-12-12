@@ -25,7 +25,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub enum Event {
     Progress { stage: String, percent: Option<f32>, detail: String },
     Shaders,
-    /// The engine shows its first frame: the launcher hides.
+    /// The game's window, made inside the launcher's (`embed: window=`).
+    Embedded(isize),
+    /// The engine shows its first frame: the game's window fills the
+    /// launcher's (or, with a window of its own, the launcher hides).
     Shown,
     /// The game ended, or never started: `close` if the launcher is to
     /// close now.
@@ -35,6 +38,10 @@ pub enum Event {
 pub struct Launch {
     pub events: Receiver<Event>,
     pub cancel: Arc<AtomicBool>,
+    /// Set by the window once its music is stopped for the game: the
+    /// launcher fades out only then (a hidden window draws no frames, so
+    /// it could not stop it after).
+    pub quiet: Arc<AtomicBool>,
 }
 
 pub struct Request {
@@ -51,10 +58,12 @@ pub fn start(paths: Arc<Paths>, req: Request, ctx: egui::Context) -> Launch {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
+    let quiet = Arc::new(AtomicBool::new(false));
+    let quiet_set = quiet.clone();
     std::thread::Builder::new()
         .name("launch".into())
         .spawn(move || {
-            let out = Out { tx, ctx: ctx.clone() };
+            let out = Out { tx, ctx: ctx.clone(), quiet: quiet_set };
             let window = req.window;
             let result = run(&paths, &req, &stop, &out);
             let (message, failed, close) = match result {
@@ -68,12 +77,13 @@ pub fn start(paths: Arc<Paths>, req: Request, ctx: egui::Context) -> Launch {
             out.send(Event::Done { message, failed, close });
         })
         .expect("a thread for the launch");
-    Launch { events: rx, cancel }
+    Launch { events: rx, cancel, quiet }
 }
 
 struct Out {
     tx: Sender<Event>,
     ctx: egui::Context,
+    quiet: Arc<AtomicBool>,
 }
 
 impl Out {
@@ -219,7 +229,8 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     // play, so no run is needed for it. Timestamps the card takes anyway at
     // each change of targets; nothing waits for them. LARP_CARD_TIMES=0 set
     // before the launcher turns it off.
-    if std::env::var_os("LARP_CARD_TIMES").is_none() {
+    // Off, as in VODKA: the timing costs every frame a little.
+    if std::env::var_os("LARP_CARD_TIMES").is_none() && opt(eng, "cardTimes", "off") == "on" {
         c.env("LARP_CARD_TIMES", "1");
     }
     c.env("LARP_PROMPTS", opt(eng, "buttonPrompts", "auto"));
@@ -476,6 +487,48 @@ pub fn window_of(pid: u32) -> Option<isize> {
     (!find.found.is_null()).then_some(find.found as isize)
 }
 
+/// Where `window` is on the screen (left, top, right, bottom), without the
+/// invisible resize borders Windows adds around it.
+fn window_rect(window: isize) -> Option<[i32; 4]> {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    if window == 0 {
+        return None;
+    }
+    let mut r: windows_sys::Win32::Foundation::RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: our own window; `r` sized for the attribute.
+    let ok = unsafe {
+        DwmGetWindowAttribute(window as HWND, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut r).cast(), size_of::<windows_sys::Win32::Foundation::RECT>() as u32)
+    } == 0
+        || unsafe { GetWindowRect(window as HWND, &mut r) } != 0;
+    (ok && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
+}
+
+/// The size of `window`'s inside.
+fn client_size(window: isize) -> Option<(i32, i32)> {
+    if window == 0 {
+        return None;
+    }
+    // SAFETY: our own window; a plain query.
+    let mut r: windows_sys::Win32::Foundation::RECT = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetClientRect(window as HWND, &mut r) } != 0;
+    (ok && r.right > 0 && r.bottom > 0).then_some((r.right - r.left, r.bottom - r.top))
+}
+
+/// While the game is inside the launcher and the launcher is in front, the
+/// keyboard goes to the game's window. On the launcher window's thread.
+pub fn focus_game(window: isize, game: isize) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    if window == 0 || game == 0 {
+        return;
+    }
+    // SAFETY: plain calls on our window and the game's inside it.
+    unsafe {
+        if GetForegroundWindow() as isize == window && IsWindow(game as HWND) != 0 && GetFocus() as isize != game {
+            SetFocus(game as HWND);
+        }
+    }
+}
+
 /// The screen the launcher is on (its whole area: left, top, right,
 /// bottom), so the game opens on that screen too.
 fn monitor_of(window: isize) -> Option<[i32; 4]> {
@@ -554,6 +607,11 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     if let Some([l, t, r, b]) = monitor_of(req.window) {
         cmd.env("GEN_LARP_SCREEN", format!("{l},{t},{r},{b}"));
     }
+    // The game's window opens exactly where the launcher's is, its size:
+    // the game shows in the launcher's place when it is ready.
+    if let Some([l, t, r, b]) = window_rect(req.window) {
+        cmd.env("GEN_LARP_RECT", format!("{l},{t},{r},{b}"));
+    }
 
     let log_path = paths.logs.join("play.log");
     if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 0) {
@@ -570,7 +628,11 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     let started = Instant::now();
     let mut shown_at: Option<Instant> = None;
     let mut alt_f10 = false;
-    let mut covering = false;
+    let mut embedded = false;
+    let mut child_window: isize = 0;
+    let mut child_size = (0, 0);
+    let mut alt_enter = false;
+    let mut full = false;
     let code = loop {
         while let Ok(line) = lines.try_recv() {
             if let Some(f) = log.as_mut() {
@@ -583,6 +645,11 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
             {
                 out.progress("Preparing the game", Some(0.96 + p / 100.0 * 0.04), format!("{a} / {b}"));
             }
+            if let Some(h) = line.split("embed: window=").nth(1).and_then(|v| v.trim().parse::<isize>().ok()) {
+                embedded = true;
+                child_window = h;
+                out.send(Event::Embedded(h));
+            }
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status.code().unwrap_or(-1);
@@ -594,15 +661,6 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
             let _ = child.kill();
         }
         alt_f10 = now;
-        // While the game loads, the launcher stays in front of the game's window (which the
-        // engine makes early), so the game shows only when the launcher fades out over it.
-        if shown_at.is_none() && !covering && req.window != 0 && window_of(child.id()).is_some() {
-            covering = true;
-            // SAFETY: our own window.
-            unsafe {
-                SetWindowPos(req.window as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
-        }
         if shown_at.is_none() {
             // SAFETY: our event, polled without waiting.
             let presented = !event.is_null() && unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0;
@@ -611,15 +669,53 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
             let windowed = started.elapsed() > Duration::from_secs(240) && window_of(child.id()).is_some();
             if presented || windowed {
                 shown_at = Some(Instant::now());
-                show_window(req.window, false);
-                if let Some(w) = window_of(child.id()) {
-                    // SAFETY: the game's window, found above.
-                    unsafe { SetForegroundWindow(w as HWND) };
-                }
+                // The game opens in place: the launcher's music stops, then
+                // the launcher fades out under the game's window.
                 out.send(Event::Shown);
+                if !embedded {
+                    let asked = Instant::now();
+                    while !out.quiet.load(Ordering::Acquire) && asked.elapsed() < Duration::from_millis(1500) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    show_window(req.window, false);
+                    if let Some(w) = window_of(child.id()) {
+                        // SAFETY: the game's window, found above.
+                        unsafe { SetForegroundWindow(w as HWND) };
+                    }
+                }
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if shown_at.is_some() && child_window != 0 {
+            // The game inside the launcher keeps the size of the launcher's
+            // inside as it is resized or made full screen.
+            if let Some(size) = client_size(req.window)
+                && size != child_size
+            {
+                child_size = size;
+                // SAFETY: the game's window inside ours; asynchronous.
+                unsafe {
+                    SetWindowPos(
+                        child_window as HWND,
+                        HWND_TOP,
+                        0,
+                        0,
+                        size.0,
+                        size.1,
+                        SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+            // Alt+Enter: the launcher's window (with the game in it) goes
+            // full screen, or back.
+            // SAFETY: plain key state queries.
+            let now = unsafe { GetAsyncKeyState(0x12) < 0 && GetAsyncKeyState(0x0D) < 0 } && in_front(req.window);
+            if now && !alt_enter {
+                full = !full;
+                out.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+            }
+            alt_enter = now;
+        }
+        std::thread::sleep(Duration::from_millis(if shown_at.is_some() { 50 } else { 100 }));
     };
     while let Ok(line) = lines.recv_timeout(Duration::from_millis(100)) {
         if let Some(f) = log.as_mut() {
