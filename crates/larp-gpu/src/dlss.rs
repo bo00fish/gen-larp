@@ -1761,6 +1761,15 @@ pub fn ask_neural(level: u32) {
     nr::LEVEL.store(level.min(4), Relaxed);
 }
 
+/// One part of DLSS 5's look from the menu, over its level: `what` 0 style,
+/// 1 intensity, 2 local structure, 3 local tone, 4 skin; `value` below 0
+/// keeps the level's. `dlss5\tune.txt` still goes over it.
+pub fn ask_neural_tune(what: u32, value: f32) {
+    if let Some(slot) = nr::TUNED.get(what as usize) {
+        slot.store(value.to_bits(), Relaxed);
+    }
+}
+
 /// DLSS 5 on the picture `shown` is about to present (see [`nr_at_present`]).
 pub(crate) fn nr_present(host: &crate::host::Host, shown: &crate::resource::HostTexture) {
     if nr_at_present() {
@@ -1797,15 +1806,25 @@ mod nr {
     pub(super) static NR: OnceLock<Nr> = OnceLock::new();
     /// The menu's level ([`super::ask_neural`]); `dlss5\tune.txt` goes over it.
     pub(super) static LEVEL: AtomicU32 = AtomicU32::new(3);
+    /// The menu's parts of the look over the level ([`super::ask_neural_tune`]):
+    /// style, intensity, structure, tone, skin as f32 bits; below 0: the level's.
+    pub(super) static TUNED: [AtomicU32; 5] = [const { AtomicU32::new(0xBF80_0000) }; 5];
 
     /// The look and strength of a menu level.
     fn level_look(level: u32) -> (f32, Look) {
-        let l = |style, i, st, t| Look { preset: 0, style, intensity: i, structure: st, tone: t, skin: -1.0, auto_mask: 1 };
+        // After eziogg's DLSS 5 preconfigured pack: cinematic style, a gentle
+        // local tone and skin set on its own, lower than the structure. Its
+        // numbers (intensity 1, structure 0.75, tone 0.3, skin 0.38) are for
+        // two passes before the upscale; once on the finished picture they
+        // barely showed, so each level is stronger, in the pack's proportions. The
+        // earlier look (standard style, intensity 1.5, structure and tone
+        // 1.25) was too strong: plastic faces and heavy local contrast.
+        let l = |style, i, st, t, skin| Look { preset: 0, style, intensity: i, structure: st, tone: t, skin, auto_mask: 1 };
         match level {
             0 => (0.0, LOOK),
-            1 => (1.0, l(1, 0.6, 0.6, 0.6)),
-            2 => (1.0, l(1, 1.0, 1.0, 1.0)),
-            4 => (1.0, l(0, 2.0, 1.5, 1.5)),
+            1 => (1.0, l(2, 0.9, 0.7, 0.35, 0.35)),
+            2 => (1.0, l(2, 1.2, 0.9, 0.5, 0.45)),
+            4 => (1.0, l(2, 2.0, 1.4, 0.9, 0.8)),
             _ => (1.0, LOOK),
         }
     }
@@ -1899,11 +1918,11 @@ mod nr {
         skin: f32,
         auto_mask: u32,
     }
-    /// Standard style (stronger than natural) at intensity 1.5 with local
-    /// structure and tone 1.25: on the finished picture 0.6 was too faint
-    /// to see and players asked for a strong look. `dlss5\tune.txt`
+    /// Cinematic style, intensity 1.5, local structure 1.1, tone 0.65, skin
+    /// 0.6 on its own (eziogg's preconfigured proportions, stronger for one
+    /// pass on the finished picture). `dlss5\tune.txt`
     /// (style, intensity, structure, tone, skin) changes it in play.
-    const LOOK: Look = Look { preset: 0, style: 0, intensity: 1.5, structure: 1.25, tone: 1.25, skin: -1.0, auto_mask: 1 };
+    const LOOK: Look = Look { preset: 0, style: 2, intensity: 1.5, structure: 1.1, tone: 0.65, skin: 0.6, auto_mask: 1 };
     static WANTED: std::sync::Mutex<Look> = std::sync::Mutex::new(LOOK);
     static BUILT: std::sync::Mutex<Option<(Look, [u32; 2], std::time::Instant)>> = std::sync::Mutex::new(None);
     /// Features replaced, freed some frames later (never under the card).
@@ -2013,6 +2032,22 @@ mod nr {
             let mut mode = env_f32("LARP_DLSSNR_MODE").unwrap_or(if super::nr_at_present() { 0.0 } else { 1.0 });
             let mut chroma = env_f32("LARP_DLSSNR_CHROMA").unwrap_or(0.0);
             let mut look = level_look;
+            let menu = |i: usize| Some(f32::from_bits(TUNED[i].load(Relaxed))).filter(|v| *v >= 0.0);
+            if let Some(v) = menu(0) {
+                look.style = v.clamp(0.0, 2.0) as u32;
+            }
+            if let Some(v) = menu(1) {
+                look.intensity = v;
+            }
+            if let Some(v) = menu(2) {
+                look.structure = v;
+            }
+            if let Some(v) = menu(3) {
+                look.tone = v;
+            }
+            if let Some(v) = menu(4) {
+                look.skin = v;
+            }
             // Never more than 10% darker, at most 1.4x brighter: DLSS 5
             // players' settings for bright pictures without grain.
             let mut floor = env_f32("LARP_DLSSNR_FLOOR").unwrap_or(0.9);

@@ -956,6 +956,7 @@ pub(crate) fn report() {
     );
     crate::framewaits::report(frames);
     crate::submitzones::report(frames);
+    crate::submitahead::report(frames as u64);
     crate::list::recording_times::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);

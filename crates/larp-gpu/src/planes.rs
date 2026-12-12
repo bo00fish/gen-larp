@@ -86,41 +86,82 @@ float3 gvibrance(float3 c, float amount) {
     float l = gluma(c);
     return max(lerp(float3(l, l, l), c, 1.0 + (amount - 1.0) * (1.0 - (mx - mn))), 0.0);
 }
+// Contrast about mid-grey that keeps black at black and white at white (no
+// crushed shadows, no clipped highlights), on the luminance only so colours
+// keep their hue.
 float3 gtone(float3 c, float contrast) {
     float l = gluma(c);
-    float s = l * l * (3.0 - 2.0 * l);
-    float l2 = saturate(lerp(l, s, contrast));
+    const float p = 0.45;
+    float e = 1.0 + contrast;
+    float l2 = l < p ? p * pow(saturate(l / p), e) : 1.0 - (1.0 - p) * pow(saturate((1.0 - l) / (1.0 - p)), e);
     return c * (l2 / max(l, 1e-4));
 }
+// How much a colour looks like skin (red over green over blue, in skin's
+// ratios): vibrance spares faces, so they do not turn orange.
+float gskin(float3 c) {
+    if (!(c.r > c.g && c.g > c.b)) return 0.0;
+    float h = (c.g - c.b) / max(c.r - c.b, 1e-4);
+    float sat = (c.r - c.b) / max(c.r, 1e-4);
+    return saturate(1.0 - abs(h - 0.45) * 3.0) * saturate(sat * 4.0) * saturate((0.75 - sat) * 4.0);
+}
+float3 gvibrance_skin(float3 c, float amount) {
+    return gvibrance(c, lerp(amount, 1.0 + (amount - 1.0) * 0.25, gskin(c)));
+}
+// Shadows toward `cool`, light toward `warm`, by luminance.
+float3 gsplit(float3 c, float3 cool, float3 warm, float amount) {
+    float l = gluma(c);
+    float3 tint = lerp(cool, warm, smoothstep(0.15, 0.75, l));
+    float3 t = c * tint;
+    return lerp(c, t * (l / max(gluma(t), 1e-4)), amount);
+}
+// A soft darkening toward the corners.
+float gvignette(float2 uv, float amount) {
+    float2 d = (uv - 0.5) * float2(1.0, 0.75);
+    return 1.0 - amount * pow(saturate(dot(d, d) * 2.2), 1.6);
+}
+// Over-bright colours scaled back into range as a whole, so a saturated
+// light keeps its hue instead of clipping toward yellow or white.
+float3 gfit(float3 c) {
+    c = max(c, 0.0);
+    return c / max(1.0, max(c.r, max(c.g, c.b)));
+}
 float3 grade(float3 c, uint mode, Corner k, float2 step) {
-    float3 n0 = plane.SampleLevel(stretch, k.uv + float2(-2.0, 0.0) * step, 0).rgb;
-    float3 n1 = plane.SampleLevel(stretch, k.uv + float2( 2.0, 0.0) * step, 0).rgb;
-    float3 n2 = plane.SampleLevel(stretch, k.uv + float2(0.0, -2.0) * step, 0).rgb;
-    float3 n3 = plane.SampleLevel(stretch, k.uv + float2(0.0,  2.0) * step, 0).rgb;
+    float3 n0 = plane.SampleLevel(stretch, k.uv + float2(-1.5, -0.5) * step, 0).rgb;
+    float3 n1 = plane.SampleLevel(stretch, k.uv + float2( 1.5,  0.5) * step, 0).rgb;
+    float3 n2 = plane.SampleLevel(stretch, k.uv + float2(-0.5,  1.5) * step, 0).rgb;
+    float3 n3 = plane.SampleLevel(stretch, k.uv + float2( 0.5, -1.5) * step, 0).rgb;
     float3 blur = (n0 + n1 + n2 + n3) * 0.25;
     float l = gluma(c);
-    // No added detail in bright sky and fog (halos) or the deepest shadows (noise).
-    float mask = saturate((0.85 - l) * 5.0) * saturate(l * 10.0);
-    float3 detail = clamp(c - blur, -0.05, 0.05) * mask;
+    // No added detail in bright sky and fog (halos), the deepest shadows
+    // (noise) or on skin (pores and noise on faces).
+    float mask = saturate((0.85 - l) * 5.0) * saturate(l * 10.0) * (1.0 - 0.6 * gskin(c));
+    // Detail on luminance alone: sharper edges without coloured fringes.
+    float d = clamp(gluma(c) - gluma(blur), -0.05, 0.05) * mask;
     if (mode == 1u) {
-        // Filmic: a soft cinema curve, clean detail, gentle colour.
-        c = c + detail * 0.35;
-        c = gtone(c, 0.22);
-        c = gvibrance(c, 1.10);
+        // Filmic: a soft cinema curve, teal shadows and warm light, a gentle vignette.
+        c = c + d * 0.35;
+        c = gtone(c, 0.18);
+        c = gsplit(c, float3(0.96, 1.0, 1.05), float3(1.05, 1.0, 0.94), 0.5);
+        c = gvibrance_skin(c, 1.08);
+        c *= gvignette(k.uv, 0.18);
     } else if (mode == 2u) {
         // Vivid: deeper contrast, rich colour, warm Vice light.
-        c = c + detail * 0.40;
+        c = c + d * 0.40;
         c = gtone(c, 0.30);
-        c *= float3(1.03, 1.00, 0.97);
-        c = gvibrance(c, 1.28);
+        c = gsplit(c, float3(0.98, 1.0, 1.03), float3(1.05, 1.01, 0.95), 0.6);
+        c = gvibrance_skin(c, 1.30);
+        c *= gvignette(k.uv, 0.10);
     } else {
-        // Photoreal: crisp detail, neutral balance, cool shadows and warm light.
-        c = c + detail * 0.55;
-        c = gtone(c, 0.26);
-        c *= lerp(float3(0.97, 0.99, 1.03), float3(1.03, 1.01, 0.97), saturate(gluma(c) * 1.5));
-        c = gvibrance(c, 1.15);
+        // Photoreal: crisp detail, neutral colour, a light de-haze, true skin.
+        c = c + d * 0.55;
+        float haze = saturate((l - 0.55) * 2.5) * 0.06;
+        c = max(c - haze * (c - l * 0.9), 0.0);
+        c = gtone(c, 0.22);
+        c = gsplit(c, float3(0.98, 0.995, 1.02), float3(1.02, 1.005, 0.98), 0.5);
+        c = gvibrance_skin(c, 1.12);
+        c *= gvignette(k.uv, 0.08);
     }
-    return saturate(c);
+    return saturate(gfit(c));
 }
 float4 texel(Corner c) : SV_Target {
     float2 step = float2(abs(ddx(c.uv.x)), abs(ddy(c.uv.y)));
@@ -411,4 +452,14 @@ fn draw(
         list.DrawInstanced(3, 1, 0, 0);
     }
     true
+}
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn the_present_shader_with_its_grade_compiles() {
+        use windows::core::s;
+        crate::host::compile(super::SOURCE, s!("corner"), s!("vs_5_1")).expect("vertex");
+        crate::host::compile(super::SOURCE, s!("texel"), s!("ps_5_1")).expect("pixel with the cinematic grade");
+    }
 }

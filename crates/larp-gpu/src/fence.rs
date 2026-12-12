@@ -261,6 +261,9 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     let _zone = larp_tracy::zone!("fence: SetEventOnCompletion");
     let fence = fence(this);
     if event.is_null() {
+        // A blocking wait: what was given ahead is sent first, so the
+        // flight that reaches the value is on its way.
+        crate::submitahead::drain();
         return fence.wait_null_event_with(value, || {
             // With submissions sent to the card and not waited for
             // (`crate::host::late`) the signal may be behind them: settle

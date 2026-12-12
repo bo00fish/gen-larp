@@ -224,7 +224,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
-        Target::DlssPreset | Target::CinematicGrade | Target::NeuralLevel => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::DlssPreset | Target::CinematicGrade | Target::NeuralLevel | Target::NeuralTune(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -274,6 +274,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CinematicGrade => larp_gpu::cinematic::ask(value.unwrap_or(0.0) as u32),
         Target::NeuralLevel => larp_gpu::dlss::ask_neural(value.unwrap_or(3.0) as u32),
+        Target::NeuralTune(what) => larp_gpu::dlss::ask_neural_tune(u32::from(what), value.unwrap_or(-1.0) as f32),
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
 }
@@ -291,7 +292,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
-        Target::FirstPerson | Target::ScreenEffect(_) | Target::CinematicGrade | Target::NeuralLevel | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::FirstPerson | Target::ScreenEffect(_) | Target::CinematicGrade | Target::NeuralLevel | Target::NeuralTune(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -619,7 +620,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CinematicGrade
-            | Target::NeuralLevel => None,
+            | Target::NeuralLevel
+            | Target::NeuralTune(_) => None,
         }
     }
 }
@@ -662,7 +664,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CinematicGrade
-            | Target::NeuralLevel => {}
+            | Target::NeuralLevel
+            | Target::NeuralTune(_) => {}
         }
     }
 }

@@ -23,18 +23,29 @@ How to turn it on
 1. Put nvngx_dlssnr.dll in THIS folder (dlss5), next to
    nvngx.dll_gen-larp-dlssnr.dll. Do not delete or rename
    nvngx.dll_gen-larp-dlssnr.dll: GEN-LARP needs it to talk to the model.
-2. Open GEN-LARP, go to Settings and set Upscaler to "dlss5".
-3. Press Play. DLSS 5 starts with the game.
+2. Press Play. The model loads with any upscaler (DLSS, DLAA or dlss5)
+   and on Series S or Series X.
+3. In the game press F10 -> Picture -> "DLSS 5 strength" and choose
+   weak, medium, strong or max (off leaves it idle).
 
 Strength (in the game)
 ----------------------
 Press F10 -> Picture -> "DLSS 5 strength":
   off     DLSS 5 off (plain DLSS)
-  weak    natural style, light touch
-  medium  natural style, full intensity
-  strong  standard style, stronger light and faces (default)
+  weak    cinematic style, light touch
+  medium  cinematic style, medium
+  strong  cinematic style, clear light and faces (default)
   max     the strongest; may show grain or smearing on some scenes
 It changes while you play (2-3 seconds).
+
+Under it, in the same menu, you can set each part yourself ("auto"
+follows the strength):
+  DLSS 5 style            standard / natural / cinematic
+  DLSS 5 intensity        how much it relights the picture
+  DLSS 5 local structure  fine detail on surfaces
+  DLSS 5 local tone       local light and shadow (high looks heavy)
+  DLSS 5 skin             detail on faces (high looks plastic)
+The look follows the proportions of eziogg's DLSS 5 preconfigured tuning.
 
 Performance
 -----------
@@ -46,16 +57,17 @@ Advanced: tune.txt (optional)
 Make a text file named tune.txt in this folder to override the menu. One
 setting per line; it is read again every second while you play:
   strength=1        0 = off, 1 = full (blends the model's picture in)
-  style=0           0 standard, 1 natural, 2 cinematic
-  intensity=1.5     the model's strength (0 to about 2)
-  structure=1.25    fine detail
-  tone=1.25         local light and shadow
-  skin=-1           skin detail (-1 = follow structure)
+  style=2           0 standard, 1 natural, 2 cinematic
+  intensity=1.5     the model's strength (0 to about 2.5)
+  structure=1.1     fine detail
+  tone=0.65         local light and shadow
+  skin=0.6          skin detail (-1 = follow structure)
 Delete tune.txt to go back to the menu's setting.
 
 If it does not work
 -------------------
-- Check that nvngx_dlssnr.dll is in this folder and Upscaler is "dlss5".
+- Check that nvngx_dlssnr.dll is in this folder and F10 -> Picture ->
+  "DLSS 5 strength" is not off.
 - The log (logs folder) says "DLSS 5 neural rendering: model started" when
   it works, or the reason when it does not.
 - If the game crashes with DLSS 5, set Upscaler back to "dlss" and tell us.
@@ -72,11 +84,13 @@ GEN-LARP لا يحتوي على ملف NVIDIA، يجب أن تضيفه بنفس�
 التشغيل:
 1. ضع الملف nvngx_dlssnr.dll في هذا المجلد (dlss5)، بجانب الملف
    nvngx.dll_gen-larp-dlssnr.dll (لا تحذفه ولا تغيّر اسمه).
-2. افتح GEN-LARP، ومن الإعدادات اختر Upscaler = dlss5.
-3. اضغط Play.
+2. اضغط Play. النموذج يعمل مع أي Upscaler (DLSS أو DLAA أو dlss5).
+3. داخل اللعبة اضغط F10 ثم Picture ثم "DLSS 5 strength" واختر
+   weak أو medium أو strong أو max (off يوقفه).
 
-القوة: داخل اللعبة اضغط F10 ثم Picture ثم "DLSS 5 strength"
-(off / weak / medium / strong / max). التغيير يطبّق وأنت تلعب.
+تحتها بنفس القائمة تقدر تضبط: الأسلوب (style)، الشدة (intensity)،
+التفاصيل (local structure)، الإضاءة المحلية (local tone)، والبشرة (skin).
+"auto" يتبع القوة المختارة. التغيير يطبّق وأنت تلعب.
 
 الأداء: النموذج ثقيل، وينقص حوالي 3 إلى 6 FPS على RTX 4070.
 إذا كانت اللعبة بطيئة اختر weak أو off.

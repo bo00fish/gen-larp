@@ -1,5 +1,12 @@
 # Changelog
 
+## GEN-LARP 0.1.13 — Submit ahead, new filters, DLSS 5 tuning in the menu
+
+- **Submit ahead (faster in heavy places):** the game's thread no longer prepares and sends its GPU work itself (about 17 ms of a heavy city frame). It hands the work to a GEN-LARP thread that sends it in the same order, and goes straight on to the next frame. Idea from VODKA 0.6.0 / LarpCity #5706, written for GEN-LARP. On by default; `LARP_SUBMIT_AHEAD=0` turns it off.
+- **DLSS 5, new look:** the levels follow the proportions of eziogg's DLSS 5 preconfigured tuning (cinematic style, gentle local tone, skin set on its own and lower than the structure, so faces do not look plastic), made stronger for one pass on the finished picture. Strong: intensity 1.5, structure 1.1, tone 0.65, skin 0.6.
+- **DLSS 5 settings in F10 → Picture:** style, intensity, local structure, local tone and skin, changed live. Each is "auto" by default and follows the strength level.
+- **New cinematic filters (Filmic / Vivid / Photoreal):** contrast that keeps black black and white white, colour that spares skin, sharpening without coloured fringes, a light colour tone (cool shadows, warm light), a soft vignette, and bright lights that keep their colour. About 0.05 ms a frame; nothing when off.
+
 ## GEN-LARP 0.1.12 — Launcher finds the game folder
 
 - **The launcher finds the game by itself:** choose the folder above the game, or one where the game sits in a subfolder, and the launcher looks up to three folders down for the one with both `game_scarlett_master.exe` and the game's data.

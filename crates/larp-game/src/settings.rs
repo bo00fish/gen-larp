@@ -65,6 +65,10 @@ pub enum Target {
     /// DLSS 5 neural rendering's look (`larp_gpu::dlss::ask_neural`): 0 off,
     /// 1 weak, 2 medium, 3 strong, 4 max.
     NeuralLevel,
+    /// One part of DLSS 5's look over its level (`larp_gpu::dlss::ask_neural_tune`):
+    /// 0 style, 1 intensity, 2 local structure, 3 local tone, 4 skin; a
+    /// value below 0 (auto) keeps the level's.
+    NeuralTune(u8),
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -99,6 +103,7 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::CinematicGrade => Some("off"),
             Target::NeuralLevel => Some("strong"),
+            Target::NeuralTune(_) => Some("auto"),
         }
     }
 
@@ -122,7 +127,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CinematicGrade
-            | Target::NeuralLevel => false,
+            | Target::NeuralLevel
+            | Target::NeuralTune(_) => false,
         }
     }
 }
@@ -541,6 +547,56 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("weak", 1.0), c("medium", 2.0), c("strong", 3.0), c("max", 4.0)],
         when: When::Now,
         env: Some("LARP_DLSSNR_LEVEL"),
+    },
+    Setting {
+        key: "dlss5_style",
+        page: Page::Picture,
+        label: "DLSS 5 style",
+        about: "DLSS 5's look: cinematic (the default, tuned for this game), natural or standard. Auto follows the strength.",
+        target: Target::NeuralTune(0),
+        choices: &[c("auto", -1.0), c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss5_intensity",
+        page: Page::Picture,
+        label: "DLSS 5 intensity",
+        about: "How much DLSS 5 relights the picture. Auto follows the strength (1.5 at strong).",
+        target: Target::NeuralTune(1),
+        choices: &[c("auto", -1.0), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0), c("2.5", 2.5)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss5_structure",
+        page: Page::Picture,
+        label: "DLSS 5 local structure",
+        about: "Fine detail DLSS 5 adds to surfaces. Auto follows the strength (1.1 at strong).",
+        target: Target::NeuralTune(2),
+        choices: &[c("auto", -1.0), c("0.25", 0.25), c("0.5", 0.5), c("0.65", 0.65), c("0.75", 0.75), c("1", 1.0), c("1.1", 1.1), c("1.25", 1.25), c("1.5", 1.5)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss5_tone",
+        page: Page::Picture,
+        label: "DLSS 5 local tone",
+        about: "Local contrast of DLSS 5's light. Auto follows the strength (0.65 at strong); high values look heavy.",
+        target: Target::NeuralTune(3),
+        choices: &[c("auto", -1.0), c("0", 0.0), c("0.15", 0.15), c("0.3", 0.3), c("0.5", 0.5), c("0.65", 0.65), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss5_skin",
+        page: Page::Picture,
+        label: "DLSS 5 skin",
+        about: "Detail DLSS 5 gives faces and skin, on its own. Auto follows the strength (0.6 at strong); high values make faces look plastic.",
+        target: Target::NeuralTune(4),
+        choices: &[c("auto", -1.0), c("0", 0.0), c("0.25", 0.25), c("0.38", 0.38), c("0.5", 0.5), c("0.6", 0.6), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",
