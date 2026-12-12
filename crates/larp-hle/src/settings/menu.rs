@@ -16,7 +16,7 @@ use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
 use super::sound::{self, Sound};
-use super::{Opt, Pick, QUEUED, State, file, groups, save, state};
+use super::{Opt, Pick, QUEUED, State, file, groups, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -663,8 +663,9 @@ fn change(s: &mut State, o: usize, to: Pick) {
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
-    s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
+    // VODKA 0.7.0: only this choice, onto the file as it is now (a launcher
+    // edit since is kept), and never over a file another writer changed.
+    let saved = match super::save_choice(&s.path, &mut s.file, def, text) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };

@@ -381,22 +381,8 @@ pub(crate) fn init(device: &ID3D12Device) {
 }
 
 /// Loads the DLL requested by the user for the life of the process. Title
-/// startup calls this before creating the host device; `init` also calls it
-/// before `slInit` for callers that create the host directly.
-/// How the MFG Unlocker stands this run, for the menu: 0 not asked for, 1
-/// loaded, 2 asked for and not loaded.
-static MFG_UNLOCKER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// The MFG Unlocker this run, in words for the menu.
-pub fn mfg_unlocker_status() -> &'static str {
-    match MFG_UNLOCKER.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => "loaded: 3x / 4x ready",
-        2 => "not loaded",
-        _ if std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty()) => "on (loads with frame generation)",
-        _ => "off",
-    }
-}
-
+/// startup calls this before creating an NVIDIA device. `init` also calls
+/// it before `slInit`.
 pub(crate) fn load_mfg_unlocker() {
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
@@ -1175,5 +1161,19 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
+    }
+}
+
+/// How the MFG Unlocker stands this run, for the menu: 0 not asked for, 1
+/// loaded, 2 asked for and not loaded.
+static MFG_UNLOCKER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The MFG Unlocker this run, in words for the menu.
+pub fn mfg_unlocker_status() -> &'static str {
+    match MFG_UNLOCKER.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "loaded: 3x / 4x ready",
+        2 => "not loaded",
+        _ if std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty()) => "on (loads with frame generation)",
+        _ => "off",
     }
 }

@@ -6,6 +6,7 @@
 mod agility;
 mod census;
 mod copyback;
+mod first_person_fov;
 mod heap_events;
 mod hooks;
 mod inspect;
@@ -216,6 +217,8 @@ enum Command {
     /// Put NVIDIA's shader heap setting into this program's driver profile
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
+    // VILauncher reports the hyphenated spelling (#668).
+    #[command(visible_alias = "nv-profile")]
     Nvprofile,
 }
 
@@ -238,6 +241,22 @@ fn main() -> Result<()> {
     larp_core::logging::init();
     #[cfg(feature = "pgo-gen")]
     pgo_dump();
+    // The baseline launcher inspects this marker before starting a v3 binary
+    // on older CPUs. Leave custom builds targeting a lower baseline alone.
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "bmi1",
+        target_feature = "bmi2",
+        target_feature = "f16c",
+        target_feature = "fma",
+        target_feature = "lzcnt",
+        target_feature = "movbe",
+        target_feature = "popcnt",
+        target_feature = "sse4.2",
+        target_feature = "cmpxchg16b",
+    ))]
+    std::hint::black_box("VODKA-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
     larp_tracy::thread_name("larp-main");
@@ -272,13 +291,20 @@ fn main() -> Result<()> {
             if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                 larp_hle::translate_as_host(n);
             }
+            if pipelines {
+                larp_loader::report_unhandled_crashes();
+            }
             translate::run(paths, validate, pipelines, list, jobs)
         }
         Command::PrepareShaders {
             paths,
             pipelines,
             jobs,
-        } => translate::prepare_shaders(paths, pipelines, jobs),
+        } => {
+            // Include the faulting module in the launcher's current-run diagnostics.
+            larp_loader::report_unhandled_crashes();
+            translate::prepare_shaders(paths, pipelines, jobs)
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -344,4 +370,30 @@ fn pgo_dump() {
         let r = unsafe { __llvm_profile_write_file() };
         tracing::info!(result = r, "pgo: profile written");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn nvprofile_answers_to_nv_profile_too() {
+        for name in ["nvprofile", "nv-profile"] {
+            let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(matches!(cli.command, Command::Nvprofile), "{name}");
+            let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
+            assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
+        }
+        assert!(Cli::try_parse_from(["vodka", "nv_profile"]).is_err());
+    }
+
+    #[test]
+    fn nvprofile_alias_is_visible_in_help() {
+        let help = Cli::try_parse_from(["vodka", "--help"]).err().expect("top-level help");
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+        let text = help.to_string();
+        assert!(text.split_whitespace().any(|word| word == "nvprofile"), "{text}");
+        assert!(text.contains("nv-profile"), "{text}");
+    }
 }

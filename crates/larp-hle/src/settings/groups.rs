@@ -33,6 +33,7 @@ pub(super) const OPTIONS: &[(&str, u8, &str, &str)] = &[
     ("motion_blur", 0, "Motion Blur", "Enable or disable camera/object motion blur."),
     ("motion_blur_limit", 0, "Motion Blur Limit", "Maximum motion blur length (default 16)."),
     ("motion_blur_scale", 0, "Motion Blur Strength", "Multiplier on motion blur length (default 1)."),
+    ("first_person_fov", 0, "First-Person FOV", "How wide the view is in first person, on foot and while driving, in degrees at 16:9 (70 to 120). Default: the game's own. Zoom and aiming still work."),
     ("gamma", 0, "Gamma", "Display gamma (15 = 2.4 default)."),
     ("sync_interval", 0, "V-Sync Interval", "Display refresh interval (1..4)."),
     ("directional_shadow_quality", 1, "Sun Shadow Quality", "Quality of directional sunlight shadows."),

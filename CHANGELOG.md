@@ -1,5 +1,16 @@
 # Changelog
 
+## GEN-LARP 0.1.17 — VODKA 0.7.0 inside: first-person FOV and more
+
+- **First-person FOV:** 70° to 120°, or the game's own. In the launcher (Picture & Upscaling) and in F10, where it changes at once. Zoom and aiming still work.
+- **F9 overlay size:** the corner overlay can be made smaller or bigger (F10, Picture).
+- **Background saves:** the game saves without a stall, and a save still being written is finished when you quit.
+- **Closing the game's window ends the engine** cleanly.
+- **Controls:** keyboard controls for aircraft, U/O for the triggers, and a parachute fix.
+- **Safer settings:** a choice made in F10 is written onto settings.ini as it is now, so a change made in the launcher is kept.
+- VODKA 0.7.0's other fixes (worker threads, overlay, VRAM budget under Wine).
+- Not taken: VODKA's Radeon support and new shader translator, which would translate every shader again. **No shader change: the shader cache from 0.1.16 stays valid.**
+
 ## GEN-LARP 0.1.16 — The game plays inside the launcher, like a console
 
 - **One window, like a console:** after Play, the loading bar fills, the launcher fades to black, and the game starts **inside the launcher's own window**. No other window or page opens, nothing is added to the taskbar or Alt+Tab. When the game ends, the launcher's home comes back.

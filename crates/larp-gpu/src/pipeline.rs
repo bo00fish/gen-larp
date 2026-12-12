@@ -1411,3 +1411,16 @@ mod shed_tests {
         rebalance(u.translated().unwrap());
     }
 }
+
+/// Shader translation and pipeline creation can share a deferred list
+/// worker's stack (VODKA 0.7.0, #481). Reserve 8 MiB by default, or 64 MiB
+/// on Wine. An explicit zero in LARP_WORKER_STACK_MB leaves it to Rust.
+pub fn worker_builder() -> std::thread::Builder {
+    let builder = std::thread::Builder::new();
+    let mb = worker_stack_mb(crate::host::on_wine(), std::env::var("LARP_WORKER_STACK_MB").ok().as_deref());
+    if mb == 0 { builder } else { builder.stack_size(mb << 20) }
+}
+
+fn worker_stack_mb(wine: bool, asked: Option<&str>) -> usize {
+    asked.and_then(|s| s.trim().parse().ok()).unwrap_or(if wine { 64 } else { 8 }).min(1024)
+}

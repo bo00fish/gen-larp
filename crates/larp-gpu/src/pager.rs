@@ -174,17 +174,29 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// the system's moves off the card froze the game for over a second), and
 /// nothing from 16 GiB. Rounded to 64 KiB. A target at or above the title's
 /// own pool changes nothing.
-fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
+///
+/// `nvidia_wine` (VODKA 0.7.0: a discrete NVIDIA card under Wine/Proton):
+/// a third on a card of any size, but at most [`NVIDIA_WINE_MOST`].
+fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_wine: bool) -> u64 {
     if asked != 0 {
         return asked;
     }
-    if physical == 0 || physical >= (16 << 30) {
+    if physical == 0 {
         return 0;
     }
     let card = process_budget.min(physical);
+    if nvidia_wine {
+        return ((card / 3) & !0xFFFF).min(NVIDIA_WINE_MOST);
+    }
+    if physical >= (16 << 30) {
+        return 0;
+    }
     let part = if physical < (10 << 30) { card / 3 } else { card / 2 };
     part & !0xFFFF
 }
+
+/// [`auto_category_target`]'s most on a discrete NVIDIA card under Wine.
+const NVIDIA_WINE_MOST: u64 = 3000 << 20;
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
 /// the category budgets in its ratio to the console pool. Where the
@@ -212,7 +224,9 @@ fn lower_categories() {
     let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_category_target(asked, process, physical);
+    // Apply PR #746 only to a discrete NVIDIA adapter under Wine.
+    let nvidia_wine = physical != 0 && crate::host::on_wine() && larp_shader::emit::host_nvidia();
+    let asked = auto_category_target(asked, process, physical, nvidia_wine);
     if asked == 0 {
         return;
     }
@@ -1884,19 +1898,19 @@ mod tests {
     #[test]
     fn auto_category_target_only_lowers_small_cards_without_an_asked_budget() {
         const MIB: u64 = 1 << 20;
-        assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
-        assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
-        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), 2 << 30);
-        assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
-        assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
+        assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30, false), 2000 * MIB);
+        assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30, false), 2000 * MIB);
+        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), ((8 << 30) / 3) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30, false), 2 << 30);
+        assert_eq!(auto_category_target(0, 8 << 30, 16 << 30, false), 0);
+        assert_eq!(auto_category_target(0, 4 << 30, 16 << 30, false), 0);
         // 12 GB cards: half of the budget the system gives the process.
-        assert_eq!(auto_category_target(0, 11123 * MIB, 12 << 30), (11123 * MIB / 2) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 14 << 30, 12 << 30), 6 << 30);
-        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 5 << 30);
-        assert_eq!(auto_category_target(0, 16 << 30, 16 << 30), 0);
-        assert_eq!(auto_category_target(0, 0, 0), 0);
-        assert_eq!(auto_category_target(0, 8 << 30, 0), 0);
+        assert_eq!(auto_category_target(0, 11123 * MIB, 12 << 30, false), (11123 * MIB / 2) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 14 << 30, 12 << 30, false), 6 << 30);
+        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30, false), 5 << 30);
+        assert_eq!(auto_category_target(0, 16 << 30, 16 << 30, false), 0);
+        assert_eq!(auto_category_target(0, 0, 0, false), 0);
+        assert_eq!(auto_category_target(0, 8 << 30, 0, false), 0);
     }
 
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
