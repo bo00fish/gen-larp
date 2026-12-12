@@ -39,6 +39,34 @@ pub struct Verify {
     pub report: String,
 }
 
+/// The game's folder at or under `picked` (up to three folders down): the
+/// first that holds both [`EXE`] and the game's data (`anim.rpf`), else the
+/// first that holds [`EXE`]. Players often pick the folder above the game,
+/// or one holding only the exe while the data lies beside it in a subfolder.
+pub fn locate(picked: &Path) -> Option<PathBuf> {
+    let mut exe_only = None;
+    let mut level = vec![picked.to_path_buf()];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for dir in level {
+            if dir.join(EXE).is_file() {
+                if dir.join("anim.rpf").is_file() {
+                    return Some(dir);
+                }
+                exe_only.get_or_insert(dir.clone());
+            }
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                let mut subs: Vec<PathBuf> =
+                    entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+                subs.sort();
+                next.extend(subs);
+            }
+        }
+        level = next;
+    }
+    exe_only
+}
+
 /// Checks the game's files against the list of their sizes.
 pub fn verify(paths: &Paths, folder: &Path) -> Verify {
     let mut v = Verify { ready: false, matching: 0, mismatched: 0, missing: 0, report: String::new() };
@@ -50,19 +78,54 @@ pub fn verify(paths: &Paths, folder: &Path) -> Verify {
         v.report = format!("The GEN-LARP engine is missing: {}", paths.engine.display());
         return v;
     }
+    let mut missing_names: Vec<String> = Vec::new();
+    let mut differing_names: Vec<String> = Vec::new();
     if let Ok(list) = std::fs::read_to_string(paths.assets.join("game-files.tsv")) {
         for line in list.lines() {
             let Some((size, name)) = line.split_once('\t') else { continue };
             let Ok(size) = size.trim().parse::<u64>() else { continue };
             match std::fs::metadata(folder.join(name.trim().replace('/', "\\"))) {
-                Err(_) => v.missing += 1,
-                Ok(m) if m.len() != size => v.mismatched += 1,
+                Err(_) => {
+                    v.missing += 1;
+                    missing_names.push(name.trim().to_owned());
+                }
+                Ok(m) if m.len() != size => {
+                    v.mismatched += 1;
+                    differing_names.push(name.trim().to_owned());
+                }
                 Ok(_) => v.matching += 1,
             }
         }
     }
     v.ready = v.missing == 0 && v.mismatched == 0;
-    v.report = format!("{} files match, {} differ in size, {} missing", v.matching, v.mismatched, v.missing);
+    let first = |names: &[String]| names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    let total = v.matching + v.mismatched + v.missing;
+    v.report = if v.missing > total / 2 {
+        format!(
+            "{} of {total} game files are missing ({}...). This folder has {EXE} but not the whole game: \
+             choose the folder where all of the game was extracted, or finish extracting it",
+            v.missing,
+            first(&missing_names)
+        )
+    } else if v.missing > 0 {
+        format!(
+            "{} files match, {} differ in size, {} missing ({}...): extract the game again or check the download",
+            v.matching,
+            v.mismatched,
+            v.missing,
+            first(&missing_names)
+        )
+    } else if v.mismatched > 0 {
+        format!(
+            "{} files match, {} differ in size ({}...): this needs GTA VI Xbox v1.0.2.1; extract the game again or \
+             check the download",
+            v.matching,
+            v.mismatched,
+            first(&differing_names)
+        )
+    } else {
+        format!("{} files match", v.matching)
+    };
     v
 }
 
@@ -185,5 +248,27 @@ mod tests {
     fn durations_read_well() {
         assert_eq!(super::duration(0), "0 m");
         assert_eq!(super::duration(42 * 3600 + 600), "42 h 10 m");
+    }
+}
+
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_whole_game_below_the_folder_picked() {
+        let root = std::env::temp_dir().join(format!("gen-larp-locate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let only_exe = root.join("a-exe-only");
+        let whole = root.join("b-pack").join("GTA6");
+        std::fs::create_dir_all(&only_exe).unwrap();
+        std::fs::create_dir_all(&whole).unwrap();
+        std::fs::write(only_exe.join(EXE), b"x").unwrap();
+        std::fs::write(whole.join(EXE), b"x").unwrap();
+        std::fs::write(whole.join("anim.rpf"), b"x").unwrap();
+        assert_eq!(locate(&root), Some(whole.clone()));
+        assert_eq!(locate(&only_exe), Some(only_exe.clone()));
+        assert_eq!(locate(&root.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,7 +1,7 @@
 [package]
 name = "gen-larp-launcher"
 description = "GEN-LARP's launcher: the home screen that starts the engine."
-version = "0.1.11"
+version = "0.1.12"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

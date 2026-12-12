@@ -207,8 +207,13 @@ impl App {
         if let Some(f) = &self.folder {
             dialog = dialog.set_directory(f);
         }
-        if let Some(folder) = dialog.pick_folder() {
-            if folder.join(game::EXE).is_file() {
+        if let Some(picked) = dialog.pick_folder() {
+            // The game found at or under the folder picked (the folder above
+            // the game, or one with the exe whose data lies in a subfolder).
+            if let Some(folder) = game::locate(&picked) {
+                if folder != picked {
+                    self.toast(format!("Found the game in {}", folder.display()), d::GOOD);
+                }
                 game::remember(&self.paths, &folder);
                 self.set_folder(folder, ctx);
                 self.sound(Sound::Select);

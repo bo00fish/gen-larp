@@ -1,5 +1,10 @@
 # Changelog
 
+## GEN-LARP 0.1.12 — Launcher finds the game folder
+
+- **The launcher finds the game by itself:** choose the folder above the game, or one where the game sits in a subfolder, and the launcher looks up to three folders down for the one with both `game_scarlett_master.exe` and the game's data.
+- **Clear message when files are missing:** instead of only "1 files match, 108 missing", the launcher names the missing files and says what to do (choose the folder where all of the game was extracted, or finish extracting it). Files of the wrong size point to the needed version, GTA VI Xbox v1.0.2.1.
+
 ## GEN-LARP 0.1.11 — Stable preset, smoother trees, faster city
 
 - **Stable preset:** a new launcher preset between High and Ultra for RTX 4070-class cards: Auto console profile, DLSS Quality, full textures, Reflex Boost, trees and objects kept in detail further out. Your resolution, frame rate, frame generation, DLSS 5 and filter are kept. Choosing any preset now keeps your other settings.
