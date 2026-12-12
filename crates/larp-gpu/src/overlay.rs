@@ -15,7 +15,6 @@
 //! on the recording threads. The performance panel is rasterized and
 //! uploaded by its own worker, so a present only records the copy.
 
-pub mod bench;
 mod font;
 pub mod perf;
 pub mod screen;

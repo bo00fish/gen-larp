@@ -27,6 +27,15 @@ fn main() {
         let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
         let _ = std::fs::write(dir.join("launcher-crash.txt"), format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
     }));
+    // The game's engine shows in this same taskbar button (it sets the same
+    // AppUserModelID when it opens in the launcher's place).
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+    }
+    let id: Vec<u16> = "GEN-LARP.Launcher".encode_utf16().chain([0]).collect();
+    // SAFETY: a nul-terminated wide string, before any window is made.
+    unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GEN-LARP")

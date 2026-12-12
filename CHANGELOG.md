@@ -1,5 +1,13 @@
 # Changelog
 
+## GEN-LARP 0.1.16 — The game plays inside the launcher, like a console
+
+- **One window, like a console:** after Play, the loading bar fills, the launcher fades to black, and the game starts **inside the launcher's own window**. No other window or page opens, nothing is added to the taskbar or Alt+Tab. When the game ends, the launcher's home comes back.
+- **Fixed: a second "larp" window:** with the game inside the launcher, the engine did not find the game's window and made one of its own to draw in; it now draws inside the launcher.
+- **Window size kept:** the game plays at the launcher's size, full screen only if the launcher is. **Alt+Enter** makes it full screen and back, in the launcher and in the game (in the launcher it used to press the chosen button instead).
+- **Lighter:** removed the benchmark (F10 menu tab and its per-frame hook), Card Times and GPU crash diagnostics (DRED, both now compiled out of the engine), and the Trainer option, which did nothing. The title bar no longer gets FPS text written to it while the game is inside the launcher.
+- No shader change: the shader cache from 0.1.15 stays valid.
+
 ## GEN-LARP 0.1.15 — VODKA 0.6.3's speed inside, play from the launcher's page, PGO build
 
 - **VODKA 0.6.3's engine work merged in:** submit-ahead queues, the fed graphics heap, fence waits, pipeline building, Reflex and frame generation fixes from VODKA 0.6.3, with everything GEN-LARP adds kept (presets, cinematic filters, DLSS 5, the F10 menu groups). XeSS joins the upscalers, and VODKA's crowd and traffic settings are in the menu.

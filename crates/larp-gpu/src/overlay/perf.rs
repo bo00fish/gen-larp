@@ -539,7 +539,6 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
-        crate::overlay::bench::frame();
         if Size::of(toggles()) == Size::Off {
             return;
         }

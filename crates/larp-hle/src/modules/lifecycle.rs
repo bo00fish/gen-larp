@@ -82,6 +82,7 @@ pub extern "system" fn CreateWindowExW(
             if e.parent.is_null() {
                 // Hidden (cloaked by `hook`) until the game is ready.
                 hook(hwnd);
+                look_like_launcher(hwnd);
                 larp_gpu::place_in_launcher(hwnd as usize);
             } else {
                 larp_gpu::set_embedded(hwnd as usize);
@@ -134,12 +135,15 @@ fn embed(parent: HWND, style: u32, ex_style: u32, width: i32, height: i32) -> Op
         | wm::WS_EX_CLIENTEDGE
         | wm::WS_EX_DLGMODALFRAME
         | wm::WS_EX_STATICEDGE;
-    // Where the launcher is: a window of its own, with no frame, the
-    // launcher's place and size (`larp_gpu::place_in_launcher`).
+    // Where the launcher is: a window with the launcher's own frame
+    // (title bar, minimize, maximize, close), at its place and size
+    // (`larp_gpu::place_in_launcher`), and in its taskbar button, so the
+    // launcher's window seems to turn into the game.
     if here {
+        same_taskbar_button();
         return Some(Embed {
             parent: std::ptr::null_mut(),
-            style: (style & !frame) | wm::WS_POPUP | wm::WS_VISIBLE,
+            style: (style & !frame) | wm::WS_OVERLAPPEDWINDOW | wm::WS_VISIBLE,
             ex_style: (ex_style & !edges) | wm::WS_EX_APPWINDOW,
         });
     }
@@ -148,6 +152,55 @@ fn embed(parent: HWND, style: u32, ex_style: u32, width: i32, height: i32) -> Op
         style: (style & !frame) | wm::WS_CHILD | wm::WS_CLIPSIBLINGS | wm::WS_VISIBLE,
         ex_style: ex_style & !edges,
     })
+}
+
+/// GEN-LARP: this process shows in the launcher's taskbar button (the same
+/// AppUserModelID as `GEN-LARP.exe`), not a button of its own.
+fn same_taskbar_button() {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(id: PCWSTR) -> i32;
+    }
+    // SAFETY: a static wide string; once, before the window is made.
+    let hr = unsafe { SetCurrentProcessExplicitAppUserModelID(w!("GEN-LARP.Launcher")) };
+    tracing::info!(ok = hr >= 0, "launcher: the game shares the launcher's taskbar button");
+}
+
+/// GEN-LARP: the launcher's title and icon on the title's window, so it
+/// looks like the launcher's own. The launcher's window is
+/// `GEN_LARP_LAUNCHER`; its icons are asked for with a short timeout.
+fn look_like_launcher(hwnd: HWND) {
+    let Some(launcher) = std::env::var("GEN_LARP_LAUNCHER").ok().and_then(|v| v.trim().parse::<isize>().ok()) else {
+        return;
+    };
+    let launcher = launcher as HWND;
+    // SAFETY: plain calls; a stale launcher handle fails them harmlessly.
+    unsafe {
+        if wm::IsWindow(launcher) == 0 {
+            return;
+        }
+        let mut title = [0u16; 128];
+        let n = wm::GetWindowTextW(launcher, title.as_mut_ptr(), title.len() as i32);
+        if n > 0 {
+            title[n as usize] = 0;
+            wm::SetWindowTextW(hwnd, title.as_ptr());
+        }
+        for kind in [wm::ICON_BIG, wm::ICON_SMALL] {
+            let mut icon = 0usize;
+            let asked = wm::SendMessageTimeoutW(
+                launcher,
+                wm::WM_GETICON,
+                kind as WPARAM,
+                0,
+                wm::SMTO_ABORTIFHUNG | wm::SMTO_BLOCK,
+                300,
+                &mut icon,
+            );
+            if asked != 0 && icon != 0 {
+                wm::SendMessageW(hwnd, wm::WM_SETICON, kind as WPARAM, icon as LPARAM);
+            }
+        }
+    }
 }
 
 /// See [`CreateWindowExW`].
@@ -174,6 +227,7 @@ pub extern "system" fn CreateWindowExA(
             if e.parent.is_null() {
                 // Hidden (cloaked by `hook`) until the game is ready.
                 hook(hwnd);
+                look_like_launcher(hwnd);
                 larp_gpu::place_in_launcher(hwnd as usize);
             } else {
                 larp_gpu::set_embedded(hwnd as usize);

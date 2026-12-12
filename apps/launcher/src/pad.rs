@@ -123,6 +123,8 @@ pub fn keys(ctx: &egui::Context) -> Vec<Nav> {
                     Key::ArrowDown => Nav::Down,
                     Key::ArrowLeft => Nav::Left,
                     Key::ArrowRight => Nav::Right,
+                    // Alt+Enter is full screen (`app.rs`), never a press.
+                    Key::Enter if modifiers.alt => continue,
                     Key::Enter | Key::Space => Nav::Accept,
                     Key::Escape | Key::Backspace => Nav::Back,
                     Key::Q | Key::PageUp => Nav::PrevTab,

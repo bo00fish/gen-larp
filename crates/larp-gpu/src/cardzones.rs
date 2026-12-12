@@ -102,21 +102,11 @@ use windows::core::Interface;
 /// its first draw or dispatch there (clears, copies, barriers).
 pub(crate) const START: &str = "list start, before a draw or dispatch";
 
-/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
-/// set and not 0).
+/// Whether the card's time is summed by what ran: never in GEN-LARP (the
+/// timing is removed; constant, so its code is compiled out).
 #[inline(always)]
-pub(crate) fn times() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if let Some(&on) = ON.get() {
-        return on;
-    }
-    times_init(&ON)
-}
-
-#[cold]
-#[inline(never)]
-fn times_init(on: &OnceLock<bool>) -> bool {
-    *on.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+pub(crate) const fn times() -> bool {
+    false
 }
 
 /// Whether lists take timestamps at all in this run.

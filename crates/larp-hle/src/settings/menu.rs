@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use larp_game::settings::{Target, When};
 use larp_gpu::overlay::screen::{Details, Ink, Item, Screen};
-use larp_gpu::overlay::{self, bench};
+use larp_gpu::overlay;
 
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
@@ -44,11 +44,7 @@ const VISIBLE: usize = overlay::screen::ROWS;
 const GAME_PAGE: usize = 0;
 const FIRST_GROUP: usize = 1;
 const CONTROLS_PAGE: usize = FIRST_GROUP + groups::GROUPS.len();
-const BENCH_PAGE: usize = CONTROLS_PAGE + 1;
-const PAGE_COUNT: usize = BENCH_PAGE + 1;
-
-/// The benchmark's lengths, in seconds.
-const BENCH_LENGTHS: [u32; 4] = [30, 60, 120, 180];
+const PAGE_COUNT: usize = CONTROLS_PAGE + 1;
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -127,8 +123,6 @@ pub(super) struct Menu {
     swallow: bool,
     /// A line for the next panel (status / feedback note).
     note: Option<String>,
-    /// The benchmark's length, an index into [`BENCH_LENGTHS`].
-    bench_len: usize,
     /// "Quit game" was chosen once: chosen again, the game ends.
     quit_armed: bool,
     /// While a value shows live: the one before, for B to put back.
@@ -150,7 +144,6 @@ impl Default for Menu {
             repeat: None,
             swallow: false,
             note: None,
-            bench_len: 1,
             quit_armed: false,
             edit_from: None,
         }
@@ -580,7 +573,6 @@ fn act_on(s: &mut State, act: u32) {
     match page {
         GAME_PAGE => return act_on_game(s, act),
         CONTROLS_PAGE => return act_on_controls(s, act),
-        BENCH_PAGE => return act_on_bench(s, act),
         _ => {}
     }
     let list = on_page(s, page);
@@ -779,7 +771,6 @@ fn tabs() -> Vec<String> {
     let mut t = vec!["Game".to_owned()];
     t.extend(groups::GROUPS.iter().map(|g| g.1.to_owned()));
     t.push("Controls".to_owned());
-    t.push("Benchmark".to_owned());
     t
 }
 
@@ -929,78 +920,6 @@ fn act_on_game(s: &mut State, act: u32) {
     scroll(s);
 }
 
-const BENCH_ROWS: usize = 2;
-
-fn show_bench(s: &State) {
-    let at = s.menu.cursor[BENCH_PAGE].min(BENCH_ROWS - 1);
-    let running = bench::running();
-    let length = BENCH_LENGTHS[s.menu.bench_len.min(BENCH_LENGTHS.len() - 1)];
-    let choosing = s.menu.edit.filter(|_| at == 1);
-    let items = vec![
-        Item { label: if running { "Stop benchmark".into() } else { "Start benchmark".into() }, action: true, ..Item::default() },
-        Item {
-            label: "Length".into(),
-            value: format!("{} s", choosing.map_or(length, |e| BENCH_LENGTHS[e])),
-            choosing: choosing.map(|e| (e, BENCH_LENGTHS.len())),
-            ..Item::default()
-        },
-    ];
-    let mut details = Details {
-        title: "Benchmark".into(),
-        about: format!(
-            "Closes the menu, counts down from three, then records every frame for {length} seconds while you play or stand still. Drive the same street each time to compare settings. The result shows on screen when the run ends."
-        ),
-        file: "Results: GEN-LARP\\USERDATA\\benchmarks".into(),
-        note: s.menu.note.clone().map(|n| (n, Ink::Accent)),
-        ..Details::default()
-    };
-    if running {
-        details.effect = Some(("A run is going on now".into(), Ink::Bad));
-    }
-    overlay::screen::show_menu(screen(s, "Benchmark".into(), "Simple and quick: play, and see how it runs.".into(), items, at, details));
-}
-
-fn act_on_bench(s: &mut State, act: u32) {
-    let at = s.menu.cursor[BENCH_PAGE].min(BENCH_ROWS - 1);
-    s.menu.note = None;
-    if let Some(e) = s.menu.edit {
-        let n = BENCH_LENGTHS.len();
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
-        } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
-        } else if act & CONFIRM != 0 {
-            s.menu.edit = None;
-            s.menu.bench_len = e;
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
-        }
-        return;
-    }
-    if act & UP != 0 {
-        s.menu.cursor[BENCH_PAGE] = (at + BENCH_ROWS - 1) % BENCH_ROWS;
-    } else if act & DOWN != 0 {
-        s.menu.cursor[BENCH_PAGE] = (at + 1) % BENCH_ROWS;
-    } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = BENCH_PAGE - 1;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = GAME_PAGE;
-    } else if act & BACK != 0 {
-        close(s);
-    } else if act & CONFIRM != 0 {
-        if at == 1 {
-            s.menu.edit = Some(s.menu.bench_len);
-        } else if bench::running() {
-            bench::cancel();
-            s.menu.note = Some("Benchmark stopped.".into());
-        } else {
-            let length = BENCH_LENGTHS[s.menu.bench_len.min(BENCH_LENGTHS.len() - 1)];
-            close(s);
-            bench::start(length);
-        }
-    }
-}
-
 fn show_controls(s: &State) {
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
@@ -1065,7 +984,6 @@ fn show(s: &State) {
     match page {
         GAME_PAGE => return show_game(s),
         CONTROLS_PAGE => return show_controls(s),
-        BENCH_PAGE => return show_bench(s),
         _ => {}
     }
     let list = on_page(s, page);

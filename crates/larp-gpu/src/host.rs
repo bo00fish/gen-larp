@@ -2700,20 +2700,16 @@ fn record_twin_copy(
 /// without, the program of each of the title's draws and dispatches
 /// ([`HostList::note_program`]), so the report of either names the programs
 /// the card stood in.
-pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
-    })
+// GEN-LARP: removed (always off; constant, so its code is compiled out).
+pub(crate) const fn dred_on() -> bool {
+    false
 }
 
 /// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
 /// names) without disabling `fold_barriers` / `can_park` or emitting markers:
 /// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
-pub(crate) fn dred_hw_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+pub(crate) const fn dred_hw_on() -> bool {
+    false
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -14587,6 +14583,10 @@ impl Meter {
                 }
             }
         }
+        // Inside the launcher the title bar is the launcher's: nothing to write.
+        if embedded() != 0 {
+            return;
+        }
         if self.caption.is_none() {
             // The window's own text, read without a message.
             let mut buffer = vec![0u16; 512];
@@ -15114,6 +15114,13 @@ impl Host {
 /// A visible top-level window of this process: the one the title made, if
 /// it made one.
 fn title_window() -> Option<HWND> {
+    // GEN-LARP: the title's window inside the launcher's is a child, which
+    // the search below (top-level windows) never finds; without this the
+    // layer made a window of its own ("larp"), a second page on the desktop.
+    let inside = embedded();
+    if inside != 0 {
+        return Some(HWND(inside as *mut std::ffi::c_void));
+    }
     extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
         // SAFETY: a window handle from the enumeration; `found` is ours.
@@ -15281,29 +15288,33 @@ pub fn foreground_window() -> usize {
     if child != 0 && fg != 0 && fg == embed_parent() { child } else { fg }
 }
 
-/// Sizes the title's window inside the launcher to the launcher's whole
-/// inside and shows it, without waiting for either window's thread.
-fn fill_launcher(child: usize) {
+/// The title's window `hwnd` (opened in the launcher's place) put where the
+/// launcher's window is now, maximized if it is. Asynchronous: no wait for
+/// the window's thread.
+fn follow_launcher(hwnd: usize) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos,
+        GetWindowRect, IsWindow, IsZoomed, SW_SHOWMAXIMIZED, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos, ShowWindowAsync,
     };
-    let parent = embed_parent();
-    if child == 0 || parent == 0 {
+    let launcher = std::env::var("GEN_LARP_LAUNCHER").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+    if hwnd == 0 || launcher == 0 {
         return;
     }
-    let mut r = windows::Win32::Foundation::RECT::default();
-    // SAFETY: the launcher's window and ours, plain calls.
+    let (h, l) = (HWND(hwnd as *mut std::ffi::c_void), HWND(launcher as *mut std::ffi::c_void));
+    let _dpi = PerMonitorDpiAwareness::enter();
+    // SAFETY: our window and the launcher's; plain, asynchronous calls.
     unsafe {
-        if GetClientRect(HWND(parent as *mut std::ffi::c_void), &mut r).is_ok() {
-            let _ = SetWindowPos(
-                HWND(child as *mut std::ffi::c_void),
-                Some(HWND_TOP),
-                0,
-                0,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+        if !IsWindow(Some(l)).as_bool() {
+            return;
+        }
+        if IsZoomed(l).as_bool() {
+            let _ = ShowWindowAsync(h, SW_SHOWMAXIMIZED);
+            tracing::info!("launcher: the game's window is maximized, as the launcher is");
+            return;
+        }
+        let mut r = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(l, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+            let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
         }
     }
 }
@@ -15341,9 +15352,14 @@ fn launcher_uncloak() {
     };
     let backdrop = BACKDROP.load(Ordering::Acquire);
     let child = embedded();
+    let here = in_place();
     let spawned = std::thread::Builder::new().name("larp-launcher-handover".into()).spawn(move || {
-        // Inside the launcher: the title's window grows over it.
-        fill_launcher(child);
+        // Inside the launcher: the launcher sizes the title's window in once
+        // it has faded to black (it watches the same signal).
+        let _ = child;
+        // In the launcher's place: where the launcher is now (it may have
+        // been moved or maximized while the game was prepared).
+        follow_launcher(here);
         use windows::Win32::UI::WindowsAndMessaging::{
             GW_OWNER, GetWindow, HWND_TOP, IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
             SetForegroundWindow, SetWindowPos,

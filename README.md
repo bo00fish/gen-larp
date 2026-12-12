@@ -10,7 +10,7 @@ The name says where it comes from: **GEN** is **Genesis**, this project's
 own earlier engine, and **LARP** is the LarpCity engine family it now runs
 on. GEN-LARP joins LarpCity's faithful translation (lighting, shadows,
 global illumination) with VODKA's speed work and water, and keeps what
-Genesis built: the launcher, the in-game menu, the benchmark, the
+Genesis built: the launcher, the in-game menu, the
 performance pill and the installer.
 
 **This repository and its installer contain no game files, game code, game
@@ -50,10 +50,10 @@ settings and shader cache.
 
 | Key | Does |
 |---|---|
-| **F10** | The menu: settings grouped as in the launcher, a live preview while you change a value, the benchmark, and quit |
+| **F10** | The menu: settings grouped as in the launcher, a live preview while you change a value, and quit |
 | **F9** | The performance pill: FPS, frame time, 1% low, GPU, CPU, RAM, VRAM |
 | **Alt+F10** | Quit to the launcher |
-| **Alt+Enter** | Window / borderless full screen |
+| **Alt+Enter** | Full screen, or back to the window (in the launcher and in the game) |
 
 A controller works everywhere: **A** to choose, **B** to go back, **LB/RB**
 to change tabs.
@@ -69,7 +69,7 @@ to change tabs.
   and texture qualities) are left at the game's own values by the profiles:
   pushed past the console's values they break reflections and shadows.
 
-Saves, settings, caches and benchmark results are kept in `USERDATA` inside
+Saves, settings and caches are kept in `USERDATA` inside
 the install folder.
 
 ## Building from source

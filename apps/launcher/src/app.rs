@@ -307,7 +307,6 @@ impl App {
             ("Recording threads", e("recording_threads", "8")),
             ("Streaming budget", e("stream_budget", "default")),
             ("Button prompts", e("buttonPrompts", "auto")),
-            ("Trainer", e("trainer", "on")),
             ("Performance overlay", e("benchmarkOverlay", "off")),
         ]
         .iter()
@@ -704,6 +703,9 @@ impl App {
     }
 }
 
+/// How long the launcher fades to black before the game shows inside it.
+pub const GAME_FADE: Duration = Duration::from_millis(900);
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -719,6 +721,12 @@ impl eframe::App for App {
         let moves: Vec<Nav> = if ours { pad_moves } else { Vec::new() }.into_iter().chain(pad::keys(&ctx)).collect();
         for m in moves {
             self.nav(m, &ctx);
+        }
+        // Alt+Enter: the launcher's window goes full screen, or back. While
+        // the game is inside, `launch.rs` does it (the game has the keyboard).
+        if self.game_shown.is_none() && ctx.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::Enter)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
         let screen = ctx.content_rect();
         let painter = ui.painter().clone();
@@ -736,11 +744,16 @@ impl eframe::App for App {
         self.hints(&painter, screen);
         self.toast_view(&painter, screen);
         self.cover_music();
-        if self.game_shown.is_some() {
+        if let Some(since) = self.game_shown {
+            // As a console goes into a game: the home fades to black, then the
+            // game shows in this same window (`launch.rs` sizes it in).
+            let t = (since.elapsed().as_secs_f32() / GAME_FADE.as_secs_f32()).min(1.0);
+            let a = t * t * (3.0 - 2.0 * t);
+            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha((a * 255.0) as u8));
             // The game is inside: it has the keyboard, and the launcher under
             // it draws seldom, leaving the GPU to the game.
             launch::focus_game(self.window, self.embedded);
-            ctx.request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(Duration::from_millis(if t < 1.0 { 16 } else { 250 }));
         } else {
             ctx.request_repaint_after(Duration::from_millis(16));
         }

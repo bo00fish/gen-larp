@@ -187,7 +187,6 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
         let _ = std::fs::create_dir_all(dir);
     }
     c.env("LARP_CACHE_DIR", &paths.cache).env("LARP_DATA_DIR", &paths.data);
-    c.env("LARP_BENCH_DIR", &paths.benchmarks);
     c.env("LARP_VODKA_SHADERS", opt(eng, "shaderSet", "mixed"));
     c.env_remove("LARP_FRAME_RATE").env_remove("LARP_RESOLUTION").env_remove("FORGE_RENDER_PARENT");
     // The resolution is given at the launch alone (the game makes its
@@ -222,20 +221,11 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     let workers = opt(eng, "recording_threads", "8");
     set_or_remove(&mut c, "LARP_SUBRENDER_WORKERS", (workers != "default").then_some(workers.as_str()));
     set_or_remove(&mut c, "LARP_PERF_OVERLAY", (opt(eng, "benchmarkOverlay", "off") == "on").then_some("1"));
-    set_or_remove(&mut c, "GENESIS_DRED", (opt(eng, "dred", "off") == "on").then_some("1"));
     set_or_remove(&mut c, "LARP_HDR", (opt(eng, "hdrOutput", "off") == "on").then_some("1"));
-    // The card's time by what ran, and the title's waits for it, with each
-    // frame line of the log: what the frame-rate work reads from everyday
-    // play, so no run is needed for it. Timestamps the card takes anyway at
-    // each change of targets; nothing waits for them. LARP_CARD_TIMES=0 set
-    // before the launcher turns it off.
-    // Off, as in VODKA: the timing costs every frame a little.
-    if std::env::var_os("LARP_CARD_TIMES").is_none() && opt(eng, "cardTimes", "off") == "on" {
-        c.env("LARP_CARD_TIMES", "1");
-    }
+    // Removed diagnostics: never passed on, even if set on the PC.
+    c.env_remove("LARP_CARD_TIMES").env_remove("GENESIS_DRED").env_remove("LARP_D3D12_DRED");
     c.env("LARP_PROMPTS", opt(eng, "buttonPrompts", "auto"));
     c.env("LARP_DS_TRIGGERS", if opt(eng, "dsTriggers", "on") == "on" { "1" } else { "0" });
-    c.env("LARP_TRAINER", if opt(eng, "trainer", "on") == "on" { "1" } else { "0" });
     let wants_dlss5 = std::fs::read_to_string(&paths.settings_ini)
         .is_ok_and(|t| t.to_ascii_lowercase().contains("upscaler = dlss5"));
     let dlss5 = paths.root.join("dlss5");
@@ -487,22 +477,6 @@ pub fn window_of(pid: u32) -> Option<isize> {
     (!find.found.is_null()).then_some(find.found as isize)
 }
 
-/// Where `window` is on the screen (left, top, right, bottom), without the
-/// invisible resize borders Windows adds around it.
-fn window_rect(window: isize) -> Option<[i32; 4]> {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-    if window == 0 {
-        return None;
-    }
-    let mut r: windows_sys::Win32::Foundation::RECT = unsafe { std::mem::zeroed() };
-    // SAFETY: our own window; `r` sized for the attribute.
-    let ok = unsafe {
-        DwmGetWindowAttribute(window as HWND, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut r).cast(), size_of::<windows_sys::Win32::Foundation::RECT>() as u32)
-    } == 0
-        || unsafe { GetWindowRect(window as HWND, &mut r) } != 0;
-    (ok && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
-}
-
 /// The size of `window`'s inside.
 fn client_size(window: isize) -> Option<(i32, i32)> {
     if window == 0 {
@@ -607,10 +581,15 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     if let Some([l, t, r, b]) = monitor_of(req.window) {
         cmd.env("GEN_LARP_SCREEN", format!("{l},{t},{r},{b}"));
     }
-    // The game's window opens exactly where the launcher's is, its size:
-    // the game shows in the launcher's place when it is ready.
-    if let Some([l, t, r, b]) = window_rect(req.window) {
-        cmd.env("GEN_LARP_RECT", format!("{l},{t},{r},{b}"));
+    // The game's window opens exactly where the launcher's is, its size and
+    // its frame (the whole window, borders included, as the game's has the
+    // same), with the launcher's title, icon and taskbar button: the
+    // launcher's window seems to turn into the game when it is ready.
+    // The game is drawn inside the launcher's own window: the engine makes
+    // its window a child of ours, hidden (no size) until the launcher has
+    // faded to black, then it fills the launcher. No other window opens.
+    if req.window != 0 {
+        cmd.env("GEN_LARP_PARENT", req.window.to_string());
     }
 
     let log_path = paths.logs.join("play.log");
@@ -685,7 +664,9 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
                 }
             }
         }
-        if shown_at.is_some() && child_window != 0 {
+        // The game shows inside once the launcher has faded to black
+        // (`app.rs`, `GAME_FADE`), as a console goes from its home to a game.
+        if shown_at.is_some_and(|t| t.elapsed() >= crate::app::GAME_FADE) && child_window != 0 {
             // The game inside the launcher keeps the size of the launcher's
             // inside as it is resized or made full screen.
             if let Some(size) = client_size(req.window)
@@ -710,8 +691,11 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
             // SAFETY: plain key state queries.
             let now = unsafe { GetAsyncKeyState(0x12) < 0 && GetAsyncKeyState(0x0D) < 0 } && in_front(req.window);
             if now && !alt_enter {
-                full = !full;
+                // From the window's state now: full screen already when Play
+                // was pressed goes back to the window at the first press.
+                full = !out.ctx.input(|i| i.viewport().fullscreen.unwrap_or(full));
                 out.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+                out.ctx.request_repaint();
             }
             alt_enter = now;
         }
