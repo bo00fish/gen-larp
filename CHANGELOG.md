@@ -1,5 +1,12 @@
 # Changelog
 
+## GEN-LARP 0.1.18 — A Menu tab in F10: weather, time and game speed
+
+- **New F10 tab, Menu:** weather (45 types: clear, fog, sea fog, rain, thunderstorm, tropical storm, hurricane, sandstorm and the classic ones), tried live with Left/Right and kept until you give it back; keep the weather against missions; wind from calm to gale; back to the game's weather; the clock in half hours; freeze clock; game speed down to 0.1x. Done by the engine itself with the game's own script functions: no mod needed.
+- **Game Window (launcher, Engine):** Auto, Inside the Launcher or Own Window. Auto plays inside the launcher, and in a window of its own when a mod menu (ViceHook, such as Kerosene) is installed, so its menu can show.
+- Works beside Kerosene: with ViceHook loaded the Menu tab runs on another game function, so the two never collide.
+- No shader change: the shader cache from 0.1.17 stays valid.
+
 ## GEN-LARP 0.1.17 — VODKA 0.7.0 inside: first-person FOV and more
 
 - **First-person FOV:** 70° to 120°, or the game's own. In the launcher (Picture & Upscaling) and in F10, where it changes at once. Zoom and aiming still work.

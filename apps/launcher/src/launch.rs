@@ -588,7 +588,10 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     // The game is drawn inside the launcher's own window: the engine makes
     // its window a child of ours, hidden (no size) until the launcher has
     // faded to black, then it fills the launcher. No other window opens.
-    if req.window != 0 {
+    // Mod menus drawn by ViceHook (Kerosene) show only over a window of the
+    // game's own process, never inside ours: with one installed, "auto"
+    // gives the game its own window (Settings > Engine > Game Window).
+    if req.window != 0 && plays_inside(&opt(eng, "gameWindow", "auto"), &paths.root) {
         cmd.env("GEN_LARP_PARENT", req.window.to_string());
     }
 
@@ -742,5 +745,33 @@ mod tests {
         assert_eq!(super::counted("warm: 55/100 (55%)", "warm:"), Some((55, 100, 55.0)));
         assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm:"), None);
         assert_eq!(super::counted("load: pipelines 5000/112388 (4%)", "load: pipelines"), Some((5000, 112388, 4.0)));
+    }
+}
+
+/// Whether the game plays inside the launcher's window: "launcher" always,
+/// "own" never, "auto" unless a ViceHook mod menu is installed (`mods`).
+fn plays_inside(choice: &str, root: &std::path::Path) -> bool {
+    match choice {
+        "launcher" => true,
+        "own" => false,
+        _ => !root.join("mods").join("ViceHook.dll").exists(),
+    }
+}
+
+#[cfg(test)]
+mod game_window_tests {
+    use super::plays_inside;
+
+    #[test]
+    fn auto_gives_mod_menus_their_own_window() {
+        let dir = std::env::temp_dir().join(format!("gen-larp-gw-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        assert!(plays_inside("auto", &dir));
+        assert!(plays_inside("launcher", &dir));
+        assert!(!plays_inside("own", &dir));
+        std::fs::write(dir.join("mods").join("ViceHook.dll"), b"").unwrap();
+        assert!(!plays_inside("auto", &dir));
+        assert!(plays_inside("launcher", &dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

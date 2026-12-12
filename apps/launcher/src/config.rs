@@ -72,6 +72,7 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("skipIntro", "on"),
         ("afterGameExit", "close"),
         ("forgeFullscreen", "off"),
+        ("gameWindow", "auto"),
         ("fgUnlocker", "on"),
         ("shaderSet", "mixed"),
     ]

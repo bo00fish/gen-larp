@@ -75,6 +75,14 @@ monitor by an area filter when it is bigger, and a launcher toggle for the
 built-in VI-Ultrawide by **outcome** (MIT, from VODKA 0.4.13). GEN-LARP's
 own code.
 
+Phase 5 (0.1.18), the F10 Menu tab (`crates/larp-hle/src/trainer.rs`,
+`settings/menu/world.rs`): how the game's script functions are found (the id
+each handler writes) and run once per game frame follows **ViceHook** by
+**Ethan Aldrich** (MIT); how weather is forced and given back, and the list
+of weather types, follow **Kerosene** by **ACDevkit** and the Kerosene
+contributors (MIT). Native ids are from the GTA VI NativeDB of **ScriptHook
+VI** (CC BY 4.0). GEN-LARP's code is its own; neither ships with it.
+
 ## Shipped with GEN-LARP
 
 - **MFG Unlocker** 1.7.2 by **dashdogy** (`mfg\MFGUnlocker.dll`, MIT License):

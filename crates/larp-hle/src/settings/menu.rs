@@ -18,6 +18,8 @@ use crate::vehicle::AutoCenterMode;
 use super::sound::{self, Sound};
 use super::{Opt, Pick, QUEUED, State, file, groups, state};
 
+mod world;
+
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
 pub const DOWN: u32 = 2;
@@ -42,7 +44,9 @@ const VISIBLE: usize = overlay::screen::ROWS;
 /// The pages (tabs): the game, the launcher's five groups of options, the
 /// controls and the benchmark.
 const GAME_PAGE: usize = 0;
-const FIRST_GROUP: usize = 1;
+/// Weather, wind, time and game speed (`world`).
+const MENU_PAGE: usize = 1;
+const FIRST_GROUP: usize = 2;
 const CONTROLS_PAGE: usize = FIRST_GROUP + groups::GROUPS.len();
 const PAGE_COUNT: usize = CONTROLS_PAGE + 1;
 
@@ -572,6 +576,7 @@ fn act_on(s: &mut State, act: u32) {
     let page = s.menu.page;
     match page {
         GAME_PAGE => return act_on_game(s, act),
+        MENU_PAGE => return world::act_on(s, act),
         CONTROLS_PAGE => return act_on_controls(s, act),
         _ => {}
     }
@@ -769,7 +774,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 /// The tabs, in order: the game, the launcher's five groups, the controls
 /// and the benchmark.
 fn tabs() -> Vec<String> {
-    let mut t = vec!["Game".to_owned()];
+    let mut t = vec!["Game".to_owned(), "Menu".to_owned()];
     t.extend(groups::GROUPS.iter().map(|g| g.1.to_owned()));
     t.push("Controls".to_owned());
     t
@@ -984,6 +989,7 @@ fn show(s: &State) {
     let page = s.menu.page;
     match page {
         GAME_PAGE => return show_game(s),
+        MENU_PAGE => return world::show(s),
         CONTROLS_PAGE => return show_controls(s),
         _ => {}
     }
