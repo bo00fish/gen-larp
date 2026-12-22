@@ -143,21 +143,31 @@ unsafe fn gameplay_lens(base: usize) -> Option<f32> {
     unsafe { selected.lens(base, view_state()) }
 }
 
-fn apply(lens: &mut f32, native: f32, horizontal: f32) {
+/// GEN-LARP: `vertical` degrees seen `times` larger.
+fn zoomed(vertical: f32, times: f32) -> f32 {
+    if !(times > 1.0 && (1.0..=130.0).contains(&vertical)) {
+        return vertical;
+    }
+    let half = (f64::from(vertical).to_radians() * 0.5).tan() / f64::from(times);
+    ((2.0 * half.atan()).to_degrees() as f32).max(1.0)
+}
+
+fn apply(lens: &mut f32, native: f32, horizontal: Option<f32>, zoom: f32) {
     // A different value is a later override or a reused, already adjusted
     // frame. Never derive a new angle from our previous output.
-    if lens.to_bits() == native.to_bits()
-        && let Some(value) = adjusted(native, horizontal)
-    {
-        *lens = value;
+    if lens.to_bits() == native.to_bits() {
+        let base = horizontal.and_then(|h| adjusted(native, h)).unwrap_or(native);
+        *lens = zoomed(base, zoom);
     }
 }
 
 unsafe extern "C" fn before_publish(regs: *mut Regs) {
-    let Some(horizontal) = larp_hle::settings::first_person_fov() else {
-        return;
-    };
     if !larp_hle::firstperson::on() {
+        return;
+    }
+    let horizontal = larp_hle::settings::first_person_fov();
+    let zoom = larp_hle::firstperson::zoom_frame();
+    if horizontal.is_none() && zoom <= 1.0 {
         return;
     }
     let base = BASE.load(Ordering::Acquire);
@@ -176,13 +186,14 @@ unsafe extern "C" fn before_publish(regs: *mut Regs) {
         // Only this field changes. The title publishes it at 0xf5202a.
         let lens = unsafe { &mut *((regs.rcx as usize + FOV) as *mut f32) };
         let before = *lens;
-        apply(lens, native, horizontal);
+        apply(lens, native, horizontal, zoom);
+        larp_hle::firstperson::zoom_shown(zoom);
         if trace_lens() {
             static FRAMES: AtomicUsize = AtomicUsize::new(0);
             let n = FRAMES.fetch_add(1, Ordering::Relaxed);
             if n < 3 || n.is_multiple_of(30) {
                 tracing::info!(
-                    "first-person FOV: frame={n} requested={horizontal} native={native:.3} input={before:.3} output={lens:.3}"
+                    "first-person FOV: frame={n} requested={horizontal:?} zoom={zoom:.2} native={native:.3} input={before:.3} output={lens:.3}"
                 );
             }
         }
@@ -330,12 +341,26 @@ mod tests {
         let mut frame = 54.0;
         let expected = adjusted(54.0, 110.0).unwrap();
         for _ in 0..100 {
-            apply(&mut frame, 54.0, 110.0);
+            apply(&mut frame, 54.0, Some(110.0), 1.0);
             assert_eq!(frame, expected);
         }
         let mut other = 24.0;
-        apply(&mut other, 54.0, 110.0);
+        apply(&mut other, 54.0, Some(110.0), 3.0);
         assert_eq!(other, 24.0);
+    }
+
+    #[test]
+    fn the_zoom_narrows_the_lens_by_its_factor_with_or_without_a_chosen_fov() {
+        let tangent = |v: f32| (v.to_radians() * 0.5).tan();
+        for horizontal in [None, Some(104.0)] {
+            let (mut plain, mut near) = (54.0, 54.0);
+            apply(&mut plain, 54.0, horizontal, 1.0);
+            apply(&mut near, 54.0, horizontal, 3.0);
+            assert!((tangent(plain) / tangent(near) - 3.0).abs() < 0.001);
+        }
+        assert_eq!(zoomed(54.0, 1.0), 54.0);
+        assert_eq!(zoomed(2.0, 6.0), 1.0);
+        assert!(zoomed(f32::NAN, 3.0).is_nan());
     }
 
     #[test]

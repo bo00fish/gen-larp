@@ -110,6 +110,13 @@ pub struct App {
     last_pointer: Pos2,
     /// The launcher's start (the logo), while it plays.
     intro: Option<crate::intro::Intro>,
+    updater: crate::update::Updater,
+    update_told: bool,
+    update_ask: bool,
+    update_run: bool,
+    update_asked: bool,
+    kerosene: crate::update::Updater,
+    kerosene_asked: bool,
 }
 
 impl App {
@@ -167,7 +174,17 @@ impl App {
             last_pointer: Pos2::ZERO,
             intro,
             paths,
+            updater: Default::default(),
+            update_told: false,
+            update_ask: false,
+            update_run: false,
+            update_asked: false,
+            kerosene: Default::default(),
+            kerosene_asked: false,
         };
+        if opt(&app.engine, "autoUpdate", "on") == "on" {
+            app.look_for_update(&cc.egui_ctx);
+        }
         if let Some(folder) = game::find_folder(&app.paths) {
             app.set_folder(folder, &cc.egui_ctx);
         }
@@ -252,6 +269,166 @@ impl App {
         self.mark_changed();
     }
 
+    // === Updates and the player's own files ===
+
+    fn look_for_update(&self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.updater.begin(move || ctx.request_repaint());
+    }
+
+    /// The update row or button: starts the file that is ready, else looks for one.
+    fn update_pressed(&mut self, ctx: &egui::Context) {
+        use crate::update::State;
+        match self.updater.state() {
+            State::Ready { file, .. } if self.launch.is_none() => {
+                self.flush_save();
+                self.sound(Sound::Launch);
+                match crate::update::install(&file, &self.paths.root) {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.toast(format!("{}: {e}", t("The update did not start")), d::BAD),
+                }
+            }
+            State::Offered(_) => {
+                self.sound(Sound::Select);
+                self.update_ask = true;
+            }
+            State::Checking | State::Fetching { .. } | State::Ready { .. } => self.sound(Sound::Deny),
+            State::Idle | State::Newest | State::Done | State::Failed => {
+                self.sound(Sound::Select);
+                self.look_for_update(ctx);
+            }
+        }
+    }
+
+    fn kerosene_pressed(&mut self, ctx: &egui::Context) {
+        if self.launch.is_some() {
+            return self.sound(Sound::Deny);
+        }
+        self.sound(Sound::Select);
+        let ctx = ctx.clone();
+        self.kerosene.begin_kerosene(self.paths.home.join("updates"), self.paths.root.join("mods"), move || ctx.request_repaint());
+    }
+
+    fn kerosene_text(&self) -> String {
+        use crate::update::State;
+        let there = self.paths.root.join("mods").join("Kerosene.asi").is_file();
+        match self.kerosene.state() {
+            State::Checking => t("Checking"),
+            State::Fetching { percent, .. } => format!("{percent}%"),
+            State::Failed => t("Try again"),
+            _ if there => t("Installed"),
+            _ => t("Download"),
+        }
+    }
+
+    fn update_answer(&mut self, yes: bool, ctx: &egui::Context) {
+        self.update_ask = false;
+        self.sound(if yes { Sound::Select } else { Sound::Back });
+        if yes {
+            self.update_run = false;
+            let c = ctx.clone();
+            self.updater.accept(self.paths.home.join("updates"), move || c.request_repaint());
+        }
+    }
+
+    /// Over every page: a newer version, and whether to take it.
+    fn update_question(&mut self, ui: &mut egui::Ui, p: &Painter, screen: Rect) {
+        let crate::update::State::Offered(offer) = self.updater.state() else { return };
+        if !self.update_ask || self.launch.is_some() {
+            return;
+        }
+        // Nothing under it is pressed.
+        ui.interact(screen, egui::Id::unique("update-under"), Sense::click());
+        p.rect_filled(screen, 0.0, Color32::from_black_alpha(170));
+        let card = Rect::from_center_size(screen.center(), vec2(560.0, 230.0));
+        p.rect_filled(card, d::radius(20.0), Color32::from_rgb(24, 20, 40));
+        d::horizontal(p, Rect::from_min_size(card.left_top() + vec2(32.0, 0.0), vec2(card.width() - 64.0, 3.0)), d::PINK, d::CYAN);
+        let title = format!("{} GEN-LARP {}", t("There is an update:"), offer.version);
+        d::text(p, pos2(card.center().x, card.top() + 48.0), Align2::CENTER_CENTER, &title, 22.0, Weight::Semi, d::TEXT);
+        let about = format!("{} ({} MB)", t("Download it now? The launcher updates and opens again."), offer.size.div_ceil(1 << 20));
+        d::text(p, pos2(card.center().x, card.top() + 92.0), Align2::CENTER_CENTER, &about, 15.0, Weight::Regular, d::SUB);
+        let ctx = ui.ctx().clone();
+        for (yes, x, label) in [(true, -130.0, t("Download")), (false, 130.0, t("Later"))] {
+            let r = Rect::from_center_size(pos2(card.center().x + x, card.bottom() - 58.0), vec2(230.0, 52.0));
+            let hit = ui.interact(r, egui::Id::unique(("update-answer", yes)), Sense::click());
+            let color = if yes { d::fade(d::PINK, if hit.hovered() { 1.0 } else { 0.85 }) } else { d::white(if hit.hovered() { 0.2 } else { 0.1 }) };
+            p.rect_filled(r, d::radius(26.0), color);
+            d::text(p, r.center(), Align2::CENTER_CENTER, &label, 17.0, Weight::Semi, d::TEXT);
+            if hit.clicked() {
+                self.update_answer(yes, &ctx);
+            }
+        }
+    }
+
+    fn update_text(&self) -> String {
+        use crate::update::State;
+        match self.updater.state() {
+            State::Idle | State::Done => t("Check now"),
+            State::Checking => t("Checking"),
+            State::Newest => t("Up to date"),
+            State::Offered(offer) => format!("{} {}", t("Update"), offer.version),
+            State::Fetching { percent, .. } => format!("{percent}%"),
+            State::Ready { version, .. } => format!("{} {version}", t("Install")),
+            State::Failed => t("Try again"),
+        }
+    }
+
+    fn neural_file(&self) -> PathBuf {
+        self.paths.root.join("dlss5").join("nvngx_dlssnr.dll")
+    }
+
+    /// DLSS 5's model, the player's own copy: chosen here, put where the engine looks for it.
+    fn choose_neural_file(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose your nvngx_dlssnr.dll")
+            .add_filter("nvngx_dlssnr.dll", &["dll"])
+            .pick_file();
+        let Some(from) = picked else { return };
+        let named = from.file_name().is_some_and(|n| n.eq_ignore_ascii_case("nvngx_dlssnr.dll"));
+        let large = std::fs::metadata(&from).is_ok_and(|m| m.len() > 50 << 20);
+        if !named || !large {
+            self.sound(Sound::Deny);
+            self.toast(t("That is not nvngx_dlssnr.dll"), d::BAD);
+            return;
+        }
+        // NVIDIA's signed file and the one for older cards are looked for in places of their own.
+        let signed = crate::update::model(&from) == Some(crate::update::Model::Signed);
+        let to = if signed { self.paths.root.join("dlss").join("nvngx_dlssnr.dll") } else { self.neural_file() };
+        if to == from {
+            return self.toast(t("DLSS 5 is ready: turn it on in the row above"), d::GOOD);
+        }
+        // The engine's own name of the file goes too, so that the new one is taken.
+        let old = self.paths.root.join("dlss-nr-compat").join("nvngx_dlssnr.dll");
+        let part = to.with_extension("part");
+        let put = std::fs::create_dir_all(to.parent().unwrap_or(&self.paths.root))
+            .and_then(|()| std::fs::copy(&from, &part).map(|_| ()))
+            .and_then(|()| std::fs::rename(&part, &to));
+        match put {
+            Ok(()) => {
+                if !signed {
+                    let _ = std::fs::remove_file(old);
+                }
+                self.sound(Sound::Select);
+                self.toast(t("DLSS 5 is ready: turn it on in the row above"), d::GOOD);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(part);
+                self.sound(Sound::Deny);
+                self.toast(format!("{}: {e}", t("The file was not copied")), d::BAD);
+            }
+        }
+    }
+
+    /// What a row that is a button shows as its value.
+    fn button_value(&self, key: &str) -> Option<String> {
+        match key {
+            "updateNow" => Some(self.update_text()),
+            "keroseneMenu" => Some(self.kerosene_text()),
+            "neuralFile" => Some(if self.neural_file().is_file() || self.paths.root.join("dlss").join("nvngx_dlssnr.dll").is_file() { t("Ready") } else { t("Choose file") }),
+            _ => None,
+        }
+    }
+
     fn ready(&self) -> bool {
         self.verify.as_ref().is_some_and(|v| v.ready) && self.launch.is_none()
     }
@@ -304,7 +481,7 @@ impl App {
             ("Console profile", e("console", "auto")),
             ("FG Unlocker", e("fgUnlocker", "on")),
             ("CPU cores", e("cores", "free")),
-            ("Recording threads", e("recording_threads", "8")),
+            ("Recording threads", e("recording_threads", "default")),
             ("Streaming budget", e("stream_budget", "default")),
             ("Button prompts", e("buttonPrompts", "auto")),
             ("Performance overlay", e("benchmarkOverlay", "off")),
@@ -337,10 +514,20 @@ impl App {
 
     /// The preset whose values all match the settings now, if one does.
     fn active_preset(&self) -> Option<usize> {
+        // Every key any preset sets counts: what one leaves alone is at the
+        // game's own value under it, not at another preset's.
+        let keys = self.catalog.preset_keys();
         self.catalog.presets.iter().position(|(_, p)| {
-            p.larp().iter().all(|(k, v)| config::opt(&self.larp, k, "default") == *v)
+            let larp = p.larp();
+            keys.iter().all(|k| config::opt(&self.larp, k, "default") == larp.get(k).map_or("default", String::as_str))
                 && p.engine().iter().all(|(k, v)| config::opt(&self.engine, k, "default") == *v)
         })
+    }
+
+    /// The settings' category in focus; none on the first page, the
+    /// quality presets.
+    fn category(&self) -> Option<&config::Category> {
+        self.cat.checked_sub(1).and_then(|i| self.catalog.shown(&self.engine).get(i))
     }
 
     fn flush_save(&mut self) {
@@ -363,6 +550,14 @@ impl App {
     // === Input ===
 
     fn nav(&mut self, nav: Nav, ctx: &egui::Context) {
+        if self.update_ask {
+            match nav {
+                Nav::Accept => self.update_answer(true, ctx),
+                Nav::Back => self.update_answer(false, ctx),
+                _ => {}
+            }
+            return;
+        }
         // While the game is prepared the launcher stays usable; B on the
         // loading Play button cancels it.
         if let Some(l) = &self.launch {
@@ -440,17 +635,16 @@ impl App {
         }
     }
 
-    /// The rows of the settings' category in focus; the presets are the
-    /// last category.
+    /// The rows of the settings' category in focus.
     fn rows(&self) -> usize {
-        match self.catalog.categories.get(self.cat) {
+        match self.category() {
             Some(c) => self.catalog.in_category(&c.id, &self.engine).count(),
             None => self.catalog.presets.len() + 1,
         }
     }
 
     fn nav_settings(&mut self, nav: Nav) {
-        let cats = self.catalog.categories.len() + 1;
+        let cats = self.catalog.shown(&self.engine).len() + 1;
         if !self.in_list {
             match nav {
                 Nav::Up if self.cat > 0 => {
@@ -487,7 +681,7 @@ impl App {
                 self.row += 1;
                 self.sound(Sound::Move);
             }
-            Nav::Left | Nav::Right | Nav::Accept if self.cat < self.catalog.categories.len() => {
+            Nav::Left | Nav::Right | Nav::Accept if self.cat > 0 => {
                 if nav == Nav::Left && self.row == usize::MAX {
                     return;
                 }
@@ -504,17 +698,30 @@ impl App {
     }
 
     fn nav_tab(&mut self, nav: Nav) {
-        let cats = self.catalog.categories.len() + 1;
+        let cats = self.catalog.shown(&self.engine).len() + 1;
         self.cat = if nav == Nav::PrevTab { (self.cat + cats - 1) % cats } else { (self.cat + 1) % cats };
         self.row = 0;
         self.sound(Sound::Move);
     }
 
     fn step_setting(&mut self, step: i32) {
-        let Some(c) = self.catalog.categories.get(self.cat) else { return };
+        let Some(c) = self.category() else { return };
         let Some(key) = self.catalog.in_category(&c.id, &self.engine).nth(self.row).map(|s| s.key.clone()) else { return };
+        match key.as_str() {
+            "updateNow" => return self.update_asked = true,
+            "keroseneMenu" => return self.kerosene_asked = true,
+            "neuralFile" => return self.choose_neural_file(),
+            _ => {}
+        }
         if let Some(s) = self.catalog.settings.iter().find(|s| s.key == key) {
             s.step(&mut self.engine, &mut self.larp, step);
+        }
+        if key == "settingsView" {
+            // The pages changed: stay on the row that changed them.
+            let at = self.catalog.shown(&self.engine).iter().enumerate().find_map(|(i, c)| {
+                self.catalog.in_category(&c.id, &self.engine).position(|s| s.key == key).map(|row| (i + 1, row))
+            });
+            (self.cat, self.row) = at.unwrap_or((0, 0));
         }
         if key == "gameLanguage" {
             self.row = self.row.min(self.rows().saturating_sub(1));
@@ -534,7 +741,7 @@ impl App {
             // Only what the presets set is replaced: the player's resolution,
             // frame rate, frame generation, DLSS 5, filter and the rest stay.
             let set: std::collections::BTreeSet<String> =
-                self.catalog.presets.iter().flat_map(|(_, p)| p.larp().into_keys()).collect();
+                self.catalog.preset_keys();
             self.larp.retain(|k, _| !set.contains(k));
             self.larp.extend(larp);
             self.mark_changed();
@@ -700,6 +907,28 @@ impl App {
         if self.save_at.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) {
             self.flush_save();
         }
+        if std::mem::take(&mut self.update_asked) {
+            self.update_pressed(ctx);
+        }
+        if std::mem::take(&mut self.kerosene_asked) {
+            self.kerosene_pressed(ctx);
+        }
+        if self.launch.is_none() {
+            use crate::update::State;
+            match self.updater.state() {
+                // Asked once by itself, then from the button above and the settings.
+                State::Offered(_) if !self.update_told => {
+                    self.update_told = true;
+                    self.update_ask = true;
+                }
+                // The player said yes: it goes on by itself.
+                State::Ready { .. } if !self.update_run => {
+                    self.update_run = true;
+                    self.update_pressed(ctx);
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -742,6 +971,7 @@ impl eframe::App for App {
         }
         self.top_bar(ui, &painter, screen);
         self.hints(&painter, screen);
+        self.update_question(ui, &painter, screen);
         self.toast_view(&painter, screen);
         self.cover_music();
         if let Some(since) = self.game_shown {
@@ -905,6 +1135,15 @@ impl App {
         let resp = ui.interact(lang, egui::Id::unique("lang"), Sense::click());
         p.rect_stroke(lang, d::radius(17.0), egui::Stroke::new(1.0, d::white(if resp.hovered() { 0.6 } else { 0.25 })), egui::StrokeKind::Inside);
         d::text(p, lang.center(), Align2::CENTER_CENTER, &label, 15.0, Weight::Regular, d::TEXT);
+        if self.launch.is_none() && matches!(self.updater.state(), crate::update::State::Offered(_) | crate::update::State::Fetching { .. }) {
+            let label = self.update_text();
+            let w = d::text_width(p, &label, 15.0, Weight::Semi) + 32.0;
+            let r = Rect::from_center_size(pos2(lang.left() - 16.0 - w / 2.0, y), vec2(w, 34.0));
+            let hit = ui.interact(r, egui::Id::unique("update"), Sense::click());
+            p.rect_filled(r, d::radius(17.0), d::fade(d::PINK, if hit.hovered() { 1.0 } else { 0.8 }));
+            d::text(p, r.center(), Align2::CENTER_CENTER, &label, 15.0, Weight::Semi, d::TEXT);
+            self.update_asked |= hit.clicked();
+        }
         if resp.clicked() {
             self.prefs.arabic = !self.prefs.arabic;
             crate::text::set_arabic(self.prefs.arabic);
@@ -1130,14 +1369,10 @@ impl App {
         let left = screen.left() + MARGIN;
         let bottom = screen.bottom() - 92.0;
 
-        // Categories, then the presets.
+        // The quality presets, then the categories.
         let cat_w = 300.0;
-        let names: Vec<String> = self
-            .catalog
-            .categories
-            .iter()
-            .map(|c| pick(&c.en, &c.ar))
-            .chain(Some(t("Presets")))
+        let names: Vec<String> = std::iter::once(t("Quality"))
+            .chain(self.catalog.shown(&self.engine).iter().map(|c| pick(&c.en, &c.ar)))
             .collect();
         for (i, name) in names.iter().enumerate() {
             let r = Rect::from_min_size(pos2(left, top + i as f32 * 56.0), vec2(cat_w, 48.0));
@@ -1163,14 +1398,14 @@ impl App {
         let list_left = left + cat_w + 40.0;
         let list = Rect::from_min_max(pos2(list_left, top), pos2(screen.right() - MARGIN, bottom - 150.0));
         let row_h = 58.0;
-        let in_cat: Vec<(String, String, bool, String)> = match self.catalog.categories.get(self.cat) {
+        let in_cat: Vec<(String, String, bool, String)> = match self.category() {
             Some(c) => self
                 .catalog
                 .in_category(&c.id, &self.engine)
                 .map(|s| {
                     let v = s.current(&self.engine, &self.larp);
                     let changed = s.source == Source::Larp && v != "default";
-                    (pick(&s.en, &s.ar), s.label(&v), changed, pick(&s.about_en, &s.about_ar))
+                    (pick(&s.en, &s.ar), self.button_value(&s.key).unwrap_or_else(|| s.label(&v)), changed, pick(&s.about_en, &s.about_ar))
                 })
                 .collect(),
             None => {
@@ -1181,7 +1416,7 @@ impl App {
                 .enumerate()
                 .map(|(i, (_, pr))| {
                     let on = active == Some(i);
-                    let value = if on { pick("Active \u{2713}", "\u{0645}\u{0641}\u{0639}\u{0651}\u{0644} \u{2713}").to_owned() } else { t("Select") };
+                    let value = if on { pick("Active", "\u{0645}\u{0641}\u{0639}\u{0651}\u{0644}").to_owned() } else { t("Select") };
                     (pick(&pr.name_en, &pr.name_ar), value, on, pick(&pr.desc_en, &pr.desc_ar))
                 })
                 .chain(Some((t("Restore my saved setup"), t("Select"), false, String::new())))
@@ -1211,7 +1446,7 @@ impl App {
             if resp.clicked() {
                 self.in_list = true;
                 self.row = i;
-                if self.cat < self.catalog.categories.len() {
+                if self.cat > 0 {
                     let right_half = ctx.input(|inp| inp.pointer.interact_pos()).is_some_and(|pp| pp.x > r.right() - 140.0);
                     let left_arrow = ctx.input(|inp| inp.pointer.interact_pos()).is_some_and(|pp| pp.x < r.right() - 140.0 && pp.x > r.right() - 320.0);
                     self.step_setting(if left_arrow && !right_half { -1 } else { 1 });
@@ -1228,7 +1463,7 @@ impl App {
             d::text(&clip, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, label, 17.0, Weight::Regular, d::white(enter));
             let vcol = if *changed { d::CYAN } else { d::TEXT };
             let vr = d::text(&clip, pos2(r.right() - 48.0, r.center().y), Align2::RIGHT_CENTER, value, 17.0, Weight::Semi, d::fade(vcol, enter));
-            if self.cat < self.catalog.categories.len() {
+            if self.cat > 0 {
                 let a = 0.35 + 0.65 * focus;
                 d::text(&clip, pos2(vr.left() - 16.0, r.center().y), Align2::RIGHT_CENTER, "‹", 22.0, Weight::Regular, d::white(a * enter));
                 d::text(&clip, pos2(r.right() - 24.0, r.center().y), Align2::CENTER_CENTER, "›", 22.0, Weight::Regular, d::white(a * enter));
@@ -1249,7 +1484,7 @@ impl App {
         if let Some((label, _, _, text)) = in_cat.get(self.row) {
             d::text(p, about.left_top() + vec2(22.0, 18.0), Align2::LEFT_TOP, label, 16.0, Weight::Semi, d::white(enter));
             d::wrapped(p, about.left_top() + vec2(22.0, 46.0), text, 15.0, Weight::Regular, d::fade(d::SUB, enter), about.width() - 44.0);
-            if let Some(c) = self.catalog.categories.get(self.cat)
+            if let Some(c) = self.category()
                 && let Some(s) = self.catalog.in_category(&c.id, &self.engine).nth(self.row)
             {
                 let file = if s.source == Source::Engine { "options.ini" } else { "settings.ini" };

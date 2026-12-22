@@ -8,10 +8,10 @@ install.
 
 The name says where it comes from: **GEN** is **Genesis**, this project's
 own earlier engine, and **LARP** is the LarpCity engine family it now runs
-on. GEN-LARP joins LarpCity's faithful translation (lighting, shadows,
-global illumination) with VODKA's speed work and water, and keeps what
-Genesis built: the launcher, the in-game menu, the
-performance pill and the installer.
+on. Since 0.2.0 the engine and its picture are those of VODKA 0.9.0, itself
+grown from LarpCity's, with GEN-LARP's own parts on top: the launcher, the
+look of the in-game menu and the performance pill, weather and time control,
+the cinematic filters and the installer.
 
 **This repository and its installer contain no game files, game code, game
 assets, saves or keys.** You need your own copy of the Xbox Series game; the
@@ -25,8 +25,16 @@ developer and publisher.
    needed; it installs to `%LOCALAPPDATA%\Programs\GEN-LARP` by default.
 2. Start **GEN-LARP** from the desktop or the Start menu and point it to
    your game folder.
-3. Press **Play**. The first start prepares the shaders once (the small
-   `SHADERS` pill shows how far); later starts are quick.
+3. Press **Play**. The first start makes the shaders and pipelines once.
+   It is long: about half an hour on a Core i5-13400F, more on smaller
+   processors. Later starts take about a minute.
+
+## Update
+
+**Already have GEN-LARP? Download only `GEN-LARP-Update-<version>.exe`** and
+run it with GEN-LARP closed. It finds your install and replaces what changed.
+Your saves, settings and game folder stay. The big Setup is for new players.
+A release says so when the shaders have to be made again.
 
 The first start may ask once for administrator rights: it sets the NVIDIA
 driver's shader heap setting for the engine, without which the game is known
@@ -41,8 +49,8 @@ settings and shader cache.
 - An NVIDIA GeForce RTX card is recommended (built and tested on an
   RTX 4070); a Direct3D 12 GPU with Shader Model 6.6 and Resource Binding
   Tier 3. Hardware ray tracing needs DXR.
-- 16 GB of RAM or more; about 10 GB free on the drive the game's shader
-  cache goes to (the install folder).
+- 16 GB of RAM or more; about 10 GB free on the install folder's drive, and
+  about 20 GB free on C:, where the NVIDIA driver keeps its own shader cache.
 - Turn off MSI Afterburner / RivaTuner while playing: their overlay hooks
   stop the game on its loading screen.
 
@@ -50,8 +58,9 @@ settings and shader cache.
 
 | Key | Does |
 |---|---|
-| **F10** | The menu: settings grouped as in the launcher, a live preview while you change a value, and quit |
-| **F9** | The performance pill: FPS, frame time, 1% low, GPU, CPU, RAM, VRAM |
+| **F10** | The menu: picture, HDR, controls, and the Menu tab (weather, time, game speed, quit). Mouse, keys or pad |
+| **F9** | The performance pill: FPS, frame time, 1% low, GPU, CPU, RAM, VRAM; again for the full panel |
+| **Xbox button** | The menu, as F10 |
 | **Alt+F10** | Quit to the launcher |
 | **Alt+Enter** | Full screen, or back to the window (in the launcher and in the game) |
 
@@ -60,9 +69,9 @@ to change tabs.
 
 ## Settings worth knowing
 
-- **Shader Set** (launcher, Picture): *Merged* (default) takes LarpCity's
-  shaders for lighting, shadows and global illumination and VODKA's for the
-  rest; *VODKA only* and *LARP only* are there to compare.
+- **Settings Shown** (launcher, Engine): *Simple* (default) or *Everything*.
+- **Pipelines** (launcher, Engine): *All before playing* (default, no shader
+  stutter) or *As needed* (starts sooner, new places stutter once).
 - **Ray Reconstruction**, **frame generation** and the **FG Unlocker**
   (3x/4x on RTX 40) are set in the launcher before the game starts.
 - Options the engine marks as *untested* (most shadow, reflection, water

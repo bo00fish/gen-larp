@@ -9,11 +9,13 @@ mod config;
 mod draw;
 mod fonts;
 mod game;
+mod hdr;
 mod intro;
 mod launch;
 mod pad;
 mod paths;
 mod text;
+mod update;
 
 fn main() {
     // DLLs only from System32 (and those the launcher names by path): the

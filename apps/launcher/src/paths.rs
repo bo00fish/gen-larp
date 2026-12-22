@@ -67,7 +67,9 @@ impl Paths {
         let title = data.join("7952987A");
         Paths {
             engine: root.join("gen-larp-engine.exe"),
-            cache: home.join("cache"),
+            // 0.2.0: the new engine's caches have a folder of their own. The
+            // old one (`cache`) is left as it is for an engine put back.
+            cache: home.join("cache-v2"),
             settings_ini: title.join("settings.ini"),
             settings_backup: title.join("settings.ini.high-backup"),
             saves: title.join("saves"),

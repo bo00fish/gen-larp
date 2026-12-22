@@ -1,5 +1,33 @@
 # Changelog
 
+## GEN-LARP 0.2.0 - VODKA 0.9.0's engine inside
+
+- **New engine:** all of VODKA 0.7.1 to 0.9.0 (skuza and contributors), which itself carries work from LarpCity, vodka-rdna, larp-more-better, Tequila, Clancy, Whiskey, Darner and Beer: less work on the processor, less graphics memory, smooth frame pacing, fewer freezes while driving, and many picture fixes (night flicker, hair, black squares in the sun, water).
+- **F10 in GEN-LARP's look, rebuilt:** usable with the mouse, with the Menu tab (weather, time, game speed, quit game) and the cinematic filters. The Xbox button opens it. F9 shows the FPS line, then a full panel.
+- **Pipelines** (launcher, Engine): all made before playing (the default), or as they are needed.
+- **HDR you can set while you play:** peak brightness, picture brightness, black level and HUD brightness (F10, Display). The launcher turns Windows HDR on for the game alone.
+- **DLSS 5** is now the engine's own Neural Rendering, set in the launcher or live in F10, with two looks: VODKA's natural one and GEN-LARP's cinematic one. It uses your own model file in `dlss5` as before. On RTX 40 cards it used to stop by itself with 3x or 4x frame generation; now generation comes down to 2x while it is on, and goes back after. **DLSS 5 With 3x / 4x** keeps the count you chose, at the risk of a hang.
+- **Lighter controls:** with 3x or 4x frame generation on RTX 40 cards, Reflex said it was on but never held a frame back, so input waited in a queue. It works again.
+- **Six quality levels:** Performance (the most frames, the least memory), Medium, High (VODKA's PS5 Pro detail for PC), Ultra (the most detail), and Xbox Series X and Series S, the consoles' own settings. The launcher's settings are one short page beside them; everything else is behind Settings Shown: Everything.
+- **The launcher updates itself:** at the start it looks for a newer GEN-LARP and asks. On a yes it downloads and checks it, updates and opens again (Settings, Update).
+- **Kerosene with one press** (Settings): the mod menu is downloaded from its own page, checked and put in place. **DLSS 5 File** takes your own `nvngx_dlssnr.dll` and puts it where it belongs.
+- **First person from the controller:** hold L3 for half a second (View in a vehicle, where L3 is the horn). A short press stays the game's own.
+- **First-person zoom:** in the first-person view (F7), hold Z or press and hold the right stick to zoom: 2x to 6x, 3x at first. With the stick held, R2 zooms further, up to 8x.
+- **Controls under a busy processor:** the pad is read ahead of the engine's other work and twice as often (the lag NSempsrott reported in vodka#5366). In F10 the mouse works when the game plays inside the launcher.
+- **From VODKA's open pull requests:** less work per submission (all3n1k, #5290), the last good save kept when a file is cut short (rdj415, #5297), frame generation resumes on slow frames (DailyDisco, #5277), and six memory and ray tracing fixes (Ibn-batutta, #5365, #5377, #5337, #5395, #5119, #5308).
+- **Beer RR (Raw Reflections)**, on in PS5 Pro and Ultra, or by itself in the launcher; frame generation runs with it: Ray Reconstruction gets the raw rays, so glass, cars and water reflect sharply (Foxhound's Beer and larp-more-better 0.8.1, brought to VODKA by bullee04-glitch, #5231). RTX cards.
+- **Character & Car Detail**, a mod of GEN-LARP's own, a button in F10 and the launcher: faces, skin, hair, clothes, cars and weapons at the game's highest quality, and their textures stay full when the game lowers the rest to save memory (after motixo's vodka#1854). On in High, Ultra and Xbox Series X.
+- **Hair:** no longer glows through when the sun is behind it (larp-more-better, brought to VODKA by VGLALALA, #4595), and the scalp no longer shows through in Ultra (its sun shadows were set too high).
+- **No more rings in the shadows of headlights and lamps** (Beer's depth bias, from larp-more-better 0.8.1).
+- **Memory Saver** (launcher, on in Performance): the engine keeps less in memory.
+- **Picture options:** 16x anisotropic filtering, texture sharpness, full-detail reflections, rain fix.
+- **Bounce light** is the game's own shader again, and **DLSS reads cleaned inputs**: a broken pixel no longer grows into black squares (adapted from recompdev's Tequila 0.5.2).
+- **Trees no longer vanish and pop in while you drive:** they keep their full models twice as far as the map asks (**Tree Distance**, 100% to 400%; after 0xcreate0's vodka#1826). **Object distance** stays where you set it: the game used to reset it about a minute into a run (deebsy, Proudnoob4).
+- **One program, not two:** with a mod menu installed (Kerosene) the game no longer opens as a second window with its own blank icon. The launcher covers the screen, loads the game, and fades out over it; the game has the launcher's name, icon and taskbar button. Frame generation also keeps running with Game Window set to Inside the Launcher.
+- **12 GB cards:** streaming keeps to half of the card's memory, as before.
+- **The first start after this update is long, once:** the shaders and about 90,000 pipelines are made anew (`USERDATA\cache-v2`). On a Core i5-13400F and RTX 4070 the pipelines took 20 minutes; the next start took 49 seconds. The old cache (`USERDATA\cache`) is left as it is and can be deleted.
+- Gone: the Shader Set option (the new replacement shaders only work as one set), the DLSS model preset (picked by card now).
+
 ## GEN-LARP 0.1.18 — A Menu tab in F10: weather, time and game speed
 
 - **New F10 tab, Menu:** weather (45 types: clear, fog, sea fog, rain, thunderstorm, tropical storm, hurricane, sandstorm and the classic ones), tried live with Left/Right and kept until you give it back; keep the weather against missions; wind from calm to gale; back to the game's weather; the clock in half hours; freeze clock; game speed down to 0.1x. Done by the engine itself with the game's own script functions: no mod needed.

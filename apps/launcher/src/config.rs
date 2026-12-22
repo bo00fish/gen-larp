@@ -60,21 +60,26 @@ pub fn load_engine(paths: &Paths) -> Map {
         ("arabicFont", "default"),
         ("arabicScale", "1.00"),
         ("cores", "free"),
-        ("recording_threads", "8"),
+        ("recording_threads", "default"),
         ("stream_budget", "default"),
         ("cardBudget", "default"),
         ("buttonPrompts", "auto"),
         ("dsTriggers", "on"),
         ("hdrOutput", "off"),
         ("ultrawide", "off"),
+        ("settingsView", "simple"),
         ("shaderWarmup", "auto"),
+        ("pipelines", "full"),
         ("benchmarkOverlay", "off"),
         ("skipIntro", "on"),
         ("afterGameExit", "close"),
         ("forgeFullscreen", "off"),
         ("gameWindow", "auto"),
+        ("screenRecording", "off"),
+        ("windowsHdr", "auto"),
         ("fgUnlocker", "on"),
-        ("shaderSet", "mixed"),
+        ("memorySaver", "off"),
+        ("autoUpdate", "on"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -102,6 +107,14 @@ pub fn load_engine(paths: &Paths) -> Map {
         }
         state.insert("coresMoved".into(), "1".into());
     }
+    // 0.2.0: the new engine picks its recording threads by the processor;
+    // the old default, 8, moves to that once.
+    if state.get("threadsMoved").is_none_or(|v| v != "1") {
+        if state.get("recording_threads").is_some_and(|v| v == "8") {
+            state.insert("recording_threads".into(), "default".into());
+        }
+        state.insert("threadsMoved".into(), "1".into());
+    }
     state
 }
 
@@ -111,14 +124,67 @@ pub fn save_engine(paths: &Paths, engine: &Map) -> std::io::Result<()> {
         "; GEN-LARP launch options: written by the GEN-LARP launcher.\n\nconsole = {}\ncores = {}\nrecording_threads = {}\nstream_budget = {}\n",
         opt(engine, "console", "auto"),
         opt(engine, "cores", "free"),
-        opt(engine, "recording_threads", "8"),
+        opt(engine, "recording_threads", "default"),
         opt(engine, "stream_budget", "default"),
     );
     write_atomic(&paths.options_ini, &options)
 }
 
 pub fn load_larp(paths: &Paths) -> Map {
-    parse_ini(&paths.settings_ini)
+    let written = parse_ini(&paths.settings_ini);
+    let larp = renamed(written.clone());
+    if larp != written {
+        // The engine reads the file itself: it gets the new names too. The
+        // old file is kept once, for an engine before 0.2.0 put back.
+        let kept = paths.settings_ini.with_file_name("settings.ini.before-0.2");
+        if !kept.exists() {
+            let _ = std::fs::copy(&paths.settings_ini, &kept);
+        }
+        let _ = save_larp(paths, &larp);
+    }
+    larp
+}
+
+/// Settings of the engine before 0.2.0 under the names the new one has.
+fn renamed(mut larp: Map) -> Map {
+    if larp.get("upscaler_mode").is_some_and(|v| v == "dlaa") {
+        larp.insert("upscaler_mode".into(), "native".into());
+    }
+    let model = larp.get("upscaler").is_some_and(|v| v == "dlss5");
+    if model {
+        larp.insert("upscaler".into(), "dlss".into());
+    }
+    let strength = larp.remove("dlss5_strength").is_some_and(|v| v != "off" && v != "default");
+    if (model || strength) && !larp.contains_key("neural_rendering") {
+        larp.insert("neural_rendering".into(), "on".into());
+    }
+    if larp.get("frame_rate").is_some_and(|v| v == "unlimited") {
+        larp.insert("frame_rate".into(), "240".into());
+    }
+    if let Some(v) = larp.get_mut("first_person_fov") {
+        *v = v.trim_end_matches("deg").trim().to_owned();
+    }
+    larp.retain(|k, _| !k.starts_with("dlss5_") && !["dlss_preset", "menu_theme", "perf_corner"].contains(&k.as_str()));
+    larp
+}
+
+#[cfg(test)]
+mod renamed_tests {
+    use super::*;
+
+    #[test]
+    fn settings_of_the_old_engine_get_their_new_names() {
+        let old = [
+            ("upscaler", "dlss5"), ("upscaler_mode", "dlaa"), ("frame_rate", "unlimited"), ("dlss5_structure", "auto"),
+            ("first_person_fov", "104 deg"), ("draw_scale", "150%"), ("menu_theme", "vice"),
+        ];
+        let new = renamed(old.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+        let want = [
+            ("draw_scale", "150%"), ("first_person_fov", "104"), ("frame_rate", "240"), ("neural_rendering", "on"),
+            ("upscaler", "dlss"), ("upscaler_mode", "native"),
+        ];
+        assert_eq!(new, want.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+    }
 }
 
 pub fn save_larp(paths: &Paths, larp: &Map) -> std::io::Result<()> {
@@ -180,6 +246,9 @@ struct LarpItem {
     about_en: String,
     about_ar: String,
     choices: Vec<Value>,
+    /// What "default" is, where one word says it.
+    default_en: Option<String>,
+    default_ar: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -229,11 +298,43 @@ pub struct Setting {
     pub values: Vec<(String, String, String)>,
 }
 
+/// The one page of the simple view beside the presets: what a player
+/// chooses for himself, in this order.
+const SIMPLE: [&str; 21] = [
+    "beer_rr",
+    "character_detail",
+    "neural_rendering",
+    "neuralFile",
+    "neural_rendering_look",
+    "neural_rendering_generation",
+    "ray_reconstruction",
+    "frame_generation",
+    "reflex",
+    "resolution",
+    "upscaler_mode",
+    "hdr",
+    "cinematic_grade",
+    "first_person_zoom",
+    "gameLanguage",
+    "afterGameExit",
+    "screenRecording",
+    "keroseneMenu",
+    "updateNow",
+    "autoUpdate",
+    "settingsView",
+];
+const SIMPLE_ID: &str = "simple";
+
 pub struct Catalog {
+    simple: Category,
     pub categories: Vec<Category>,
     pub settings: Vec<Setting>,
-    /// low, mid, high and ultra, in that order.
+    /// perf, mid, high, ultra, then the two consoles' own.
     pub presets: Vec<(String, Preset)>,
+}
+
+fn everything(engine: &Map) -> bool {
+    opt(engine, "settingsView", "simple") == "all"
 }
 
 impl Catalog {
@@ -268,7 +369,8 @@ impl Catalog {
                 .map(|v| {
                     let v = value_text(v);
                     if v == "default" {
-                        (v, "Default".to_owned(), "افتراضي".to_owned())
+                        let name = |n: &Option<String>, or: &str| n.clone().unwrap_or_else(|| or.to_owned());
+                        (v, name(&l.default_en, "Default"), name(&l.default_ar, "افتراضي"))
                     } else {
                         (v.clone(), v.clone(), v)
                     }
@@ -276,16 +378,30 @@ impl Catalog {
                 .collect(),
         }));
         let mut presets: Vec<(String, Preset)> = raw.presets.into_iter().collect();
-        let order = |k: &str| ["low", "mid", "high", "stable", "ultra"].iter().position(|o| *o == k).unwrap_or(9);
+        let order = |k: &str| ["perf", "mid", "high", "ultra", "seriesx", "seriess"].iter().position(|o| *o == k).unwrap_or(9);
         presets.sort_by_key(|(k, _)| order(k));
-        Catalog { categories: raw.categories, settings, presets }
+        let simple = Category { id: SIMPLE_ID.into(), en: "Options".into(), ar: "الخيارات".into() };
+        Catalog { simple, categories: raw.categories, settings, presets }
     }
 
-    pub fn in_category<'a>(&'a self, id: &'a str, engine: &'a Map) -> impl Iterator<Item = &'a Setting> + 'a {
-        self.settings.iter().filter(move |s| {
+    /// Every graphics setting one of the presets sets.
+    pub fn preset_keys(&self) -> std::collections::BTreeSet<String> {
+        self.presets.iter().flat_map(|(_, p)| p.larp().into_keys()).collect()
+    }
+
+    /// The categories shown: one short page, or all with "Everything".
+    pub fn shown(&self, engine: &Map) -> &[Category] {
+        if everything(engine) { &self.categories } else { std::slice::from_ref(&self.simple) }
+    }
+
+    pub fn in_category<'a>(&'a self, id: &'a str, engine: &'a Map) -> Box<dyn Iterator<Item = &'a Setting> + 'a> {
+        if id == SIMPLE_ID {
+            return Box::new(SIMPLE.iter().filter_map(|k| self.settings.iter().find(|s| s.key == *k)));
+        }
+        Box::new(self.settings.iter().filter(move |s| {
             s.category == id
                 && (!(s.key == "arabicFont" || s.key == "arabicScale") || opt(engine, "gameLanguage", "en") == "ar")
-        })
+        }))
     }
 }
 
@@ -341,7 +457,35 @@ mod tests {
         let c = Catalog::load();
         assert_eq!(c.categories.len(), 6);
         assert!(c.settings.len() > 100);
-        assert_eq!(c.presets.len(), 5);
+        let names: Vec<&str> = c.presets.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["perf", "mid", "high", "ultra", "seriesx", "seriess"]);
+        // Each value a preset sets is one its setting offers.
+        for (name, p) in &c.presets {
+            for (k, v) in p.larp().iter().chain(&p.engine()) {
+                let s = c.settings.iter().find(|s| s.key == *k).unwrap_or_else(|| panic!("{name}: no setting {k}"));
+                assert!(s.values.iter().any(|x| x.0 == *v), "{name}: {k} has no {v}");
+            }
+        }
         assert!(c.settings.iter().all(|s| !s.values.is_empty()), "every setting has values");
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn the_simple_view_shows_a_few_full_pages_and_everything_shows_all() {
+        let catalog = Catalog::load();
+        let mut engine = Map::new();
+        engine.insert("gameLanguage".into(), "ar".into());
+        let count = |engine: &Map| -> usize {
+            catalog.shown(engine).iter().map(|c| catalog.in_category(&c.id, engine).count()).sum()
+        };
+        assert_eq!(catalog.shown(&engine).len(), 1);
+        assert_eq!(count(&engine), SIMPLE.len(), "every row of the short page is a setting");
+        engine.insert("settingsView".into(), "all".into());
+        assert_eq!(catalog.shown(&engine).len(), catalog.categories.len());
+        assert_eq!(count(&engine), catalog.settings.len());
     }
 }

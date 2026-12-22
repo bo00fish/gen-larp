@@ -72,7 +72,7 @@ pub fn start(paths: Arc<Paths>, req: Request, ctx: egui::Context) -> Launch {
                 Err(e) => (format!("Launch failed: {e}"), true, false),
             };
             if !close {
-                show_window(window, true);
+                show_window(window);
             }
             out.send(Event::Done { message, failed, close });
         })
@@ -104,14 +104,14 @@ struct Ended {
 fn run(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<Ended, String> {
     let eng = &req.engine;
     if req.rewarm_only {
-        warm(paths, eng, true, stop, out)?;
+        warm(paths, req, true, stop, out)?;
         return Ok(Ended { message: "Shader cache rebuilt.".into(), close: false });
     }
     apply_language(paths, eng, stop, out)?;
     nvidia_profile(paths, out);
     if opt(eng, "shaderWarmup", "auto") != "skip" {
         out.progress("Checking the shader cache", Some(0.10), "");
-        warm(paths, eng, opt(eng, "shaderWarmup", "auto") == "force", stop, out)?;
+        warm(paths, req, opt(eng, "shaderWarmup", "auto") == "force", stop, out)?;
     }
     if stop.load(Ordering::Relaxed) {
         return Err(String::new());
@@ -179,6 +179,20 @@ fn elevated(exe: &Path, arg: &str) -> Option<u32> {
 
 // === The engine's environment ===
 
+/// DLSS 5 (F10, Neural Rendering): the engine takes the model from
+/// `dlss-nr-compat`. The player's own copy in `dlss5` (never shipped with
+/// GEN-LARP) is put there, as a second name of the same file where it can be.
+fn neural_model(root: &Path) {
+    let from = root.join("dlss5").join("nvngx_dlssnr.dll");
+    let to = root.join("dlss-nr-compat").join("nvngx_dlssnr.dll");
+    if !from.is_file() || to.is_file() || std::fs::create_dir_all(root.join("dlss-nr-compat")).is_err() {
+        return;
+    }
+    if std::fs::hard_link(&from, &to).is_err() {
+        let _ = std::fs::copy(&from, &to);
+    }
+}
+
 fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
     let mut c = Command::new(&paths.engine);
     c.args(args).current_dir(&paths.root).creation_flags(CREATE_NO_WINDOW);
@@ -187,7 +201,6 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
         let _ = std::fs::create_dir_all(dir);
     }
     c.env("LARP_CACHE_DIR", &paths.cache).env("LARP_DATA_DIR", &paths.data);
-    c.env("LARP_VODKA_SHADERS", opt(eng, "shaderSet", "mixed"));
     c.env_remove("LARP_FRAME_RATE").env_remove("LARP_RESOLUTION").env_remove("FORGE_RENDER_PARENT");
     // The resolution is given at the launch alone (the game makes its
     // window and buffers once): the launcher's choice, else the game's own.
@@ -216,32 +229,41 @@ fn command(paths: &Paths, eng: &Map, args: &[String]) -> Command {
             None => c.env_remove(key),
         };
     };
+    // The game's pipelines: as they are needed (those drawn in earlier runs
+    // at the start), or every one before the game starts: some 90,000 at the
+    // first start of a new engine, 10 to 20 minutes on 16 threads.
+    let needed = opt(eng, "pipelines", "full") != "full";
+    set_or_remove(&mut c, "LARP_LAZY_PIPELINES", needed.then_some("1"));
+    set_or_remove(&mut c, "LARP_LAZY_DRAWN_REPLAY", needed.then_some("1"));
     let cores = opt(eng, "cores", "free");
     set_or_remove(&mut c, "LARP_CORES", (cores != "default").then_some(cores.as_str()));
-    let workers = opt(eng, "recording_threads", "8");
+    let workers = opt(eng, "recording_threads", "default");
     set_or_remove(&mut c, "LARP_SUBRENDER_WORKERS", (workers != "default").then_some(workers.as_str()));
-    set_or_remove(&mut c, "LARP_PERF_OVERLAY", (opt(eng, "benchmarkOverlay", "off") == "on").then_some("1"));
+    set_or_remove(&mut c, "LARP_PERF_OVERLAY", (opt(eng, "benchmarkOverlay", "off") == "on").then_some("simple"));
     set_or_remove(&mut c, "LARP_HDR", (opt(eng, "hdrOutput", "off") == "on").then_some("1"));
+    // Screen recording: the borderless window a pixel short of the screen, so
+    // the desktop composes the game's picture. Presented straight to a screen
+    // smaller than the picture (2560x1440 on 1080p), NVIDIA's desktop capture
+    // loses it at once (NVFBC_ERROR_INVALIDATED_SESSION, seen 2026-12-13).
+    set_or_remove(&mut c, "LARP_BORDERLESS_COMPOSED", (opt(eng, "screenRecording", "off") == "on").then_some("1"));
+    // Less memory for a little more reading from the disk: no unpacked blocks
+    // kept, streamed memory and upload space given back at once.
+    let saver = opt(eng, "memorySaver", "off") == "on";
+    set_or_remove(&mut c, "LARP_INFLATE_CACHE_MB", saver.then_some("0"));
+    set_or_remove(&mut c, "LARP_STREAM_KEEP_COMMIT", saver.then_some("0"));
+    set_or_remove(&mut c, "LARP_UPLOAD_HEAP_RETAIN", saver.then_some("0"));
+    // Beer RR, with Ray Reconstruction and DLSS (the engine
+    // takes both with it; the saved settings stay as they are).
+    set_or_remove(&mut c, "GEN_LARP_BEER_RR", larp.get("beer_rr").is_some_and(|v| v == "on").then_some("1"));
     // Removed diagnostics: never passed on, even if set on the PC.
     c.env_remove("LARP_CARD_TIMES").env_remove("GENESIS_DRED").env_remove("LARP_D3D12_DRED");
     c.env("LARP_PROMPTS", opt(eng, "buttonPrompts", "auto"));
     c.env("LARP_DS_TRIGGERS", if opt(eng, "dsTriggers", "on") == "on" { "1" } else { "0" });
-    let wants_dlss5 = std::fs::read_to_string(&paths.settings_ini)
-        .is_ok_and(|t| t.to_ascii_lowercase().contains("upscaler = dlss5"));
-    let dlss5 = paths.root.join("dlss5");
-    let dlss = if wants_dlss5 && dlss5.join("nvngx_dlss.dll").is_file() { dlss5 } else { paths.root.join("dlss") };
+    let dlss = paths.root.join("dlss");
     if dlss.is_dir() {
         c.env("LARP_DLSS_PATH", &dlss);
     }
-    // DLSS 5 is NVIDIA's neural rendering model, run by the engine on the
-    // finished picture: loaded whenever the player has put the model
-    // (nvngx_dlssnr.dll, never shipped with GEN-LARP) in dlss5\ beside
-    // GEN-LARP's forwarder, whatever the upscaler and console profile, so
-    // that F10 > Picture > DLSS 5 strength works in every case (off there
-    // leaves it idle).
-    let neural = paths.root.join("dlss5").join("nvngx_dlssnr.dll").is_file()
-        && paths.root.join("dlss5").join("nvngx.dll_gen-larp-dlssnr.dll").is_file();
-    set_or_remove(&mut c, "LARP_DLSSNR", neural.then_some("1"));
+    neural_model(&paths.root);
     let fsr = paths.root.join("fsr");
     if fsr.is_dir() {
         c.env("LARP_FSR_PATH", &fsr);
@@ -318,9 +340,55 @@ fn counted(line: &str, tag: &str) -> Option<(u64, u64, f32)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?, p.trim().parse().ok()?))
 }
 
-fn warm(paths: &Paths, eng: &Map, force: bool, stop: &AtomicBool, out: &Out) -> Result<(), String> {
-    let args: Vec<String> = if force { vec!["warm".into(), "--force".into()] } else { vec!["warm".into()] };
-    let mut child = command(paths, eng, &args).spawn().map_err(|e| format!("the engine did not start ({e})"))?;
+/// The console profile this start plays: "auto" goes by the output size, as
+/// the engine does (Series S at 1080p and below, Series X above).
+fn console_of(eng: &Map, size: Option<&std::ffi::OsStr>) -> &'static str {
+    match opt(eng, "console", "auto").as_str() {
+        "series-s" => "series-s",
+        "series-x" => "series-x",
+        _ => {
+            let small = size.and_then(|v| v.to_str()).and_then(|v| v.split_once('x')).is_some_and(|(w, h)| {
+                w.parse::<u32>().is_ok_and(|w| w <= 1920) && h.parse::<u32>().is_ok_and(|h| h <= 1080)
+            });
+            if small { "series-s" } else { "series-x" }
+        }
+    }
+}
+
+/// "PROGRESS a/b" in `line`.
+fn prepared(line: &str) -> Option<(u64, u64)> {
+    let (a, b) = line.trim().strip_prefix("PROGRESS ")?.split_once('/')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// What the shader preparation was made for: this engine and console. The
+/// same again needs no preparation.
+fn prepared_for(paths: &Paths, console: &str) -> String {
+    let engine = std::fs::metadata(&paths.engine).ok();
+    let made = engine.as_ref().and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    format!("{} {made} {console}", engine.map_or(0, |m| m.len()))
+}
+
+/// Translates the game's shaders and makes their pipelines before the game
+/// starts (`prepare-shaders`), once for each engine and console profile.
+fn warm(paths: &Paths, req: &Request, force: bool, stop: &AtomicBool, out: &Out) -> Result<(), String> {
+    let eng = &req.engine;
+    let mut cmd = command(paths, eng, &[]);
+    let size = cmd.get_envs().find(|(k, _)| *k == "LARP_RESOLUTION").and_then(|(_, v)| v.map(ToOwned::to_owned));
+    let console = console_of(eng, size.as_deref());
+    let stamp_file = paths.cache.join(format!("prepared-{console}.txt"));
+    let stamp = prepared_for(paths, console);
+    if !force && std::fs::read_to_string(&stamp_file).is_ok_and(|s| s.trim() == stamp) {
+        out.progress("Shader cache ready", Some(0.92), "");
+        return Ok(());
+    }
+    let folder = req.game_exe.parent().ok_or("the game folder is not known")?;
+    // Translation alone. The pipelines are made at the game's start with its
+    // own states; making each shader's with a stand-in first took 20 minutes
+    // more and saved the start nothing (seen 2026-12-22).
+    cmd.arg("prepare-shaders").arg(folder).args(["--console", console, "--prepare-mode", "fast"]);
+    let mut child = cmd.spawn().map_err(|e| format!("the engine did not start ({e})"))?;
     let lines = read_lines(&mut child);
     let mut music = false;
     loop {
@@ -331,18 +399,12 @@ fn warm(paths: &Paths, eng: &Map, force: bool, stop: &AtomicBool, out: &Out) -> 
         }
         match lines.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => {
-                if line.to_ascii_lowercase().contains("saved stamp matched") {
-                    out.progress("Shader cache ready", Some(0.92), "");
-                } else if let Some((a, b, p)) = counted(&line, "warm: shaders") {
+                if let Some((a, b)) = prepared(&line) {
                     if !std::mem::replace(&mut music, true) {
                         out.send(Event::Shaders);
                     }
-                    out.progress("Translating shaders", Some(0.12 + p / 100.0 * 0.36), format!("{a} / {b}"));
-                } else if let Some((a, b, p)) = counted(&line, "warm:") {
-                    if !std::mem::replace(&mut music, true) {
-                        out.send(Event::Shaders);
-                    }
-                    out.progress("Building pipelines", Some(0.48 + p / 100.0 * 0.44), format!("{a} / {b}"));
+                    let part = a as f32 / b.max(1) as f32;
+                    out.progress("Preparing shaders", Some(0.12 + part * 0.8), format!("{a} / {b}"));
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -357,8 +419,9 @@ fn warm(paths: &Paths, eng: &Map, force: bool, stop: &AtomicBool, out: &Out) -> 
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(format!("the shader warm-up ended with code {}", status.code().unwrap_or(-1)));
+        return Err(format!("the shader preparation ended with code {}", status.code().unwrap_or(-1)));
     }
+    let _ = std::fs::write(&stamp_file, stamp);
     Ok(())
 }
 
@@ -505,6 +568,20 @@ pub fn focus_game(window: isize, game: isize) {
 
 /// The screen the launcher is on (its whole area: left, top, right,
 /// bottom), so the game opens on that screen too.
+/// The GDI name (`\\.\DISPLAY1`) of the screen `window` is on.
+fn screen_name_of(window: isize) -> Option<String> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow};
+    if window == 0 {
+        return None;
+    }
+    let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: our own window; `info` sized above, an EX structure as cbSize says.
+    let ok = unsafe { GetMonitorInfoW(MonitorFromWindow(window as HWND, MONITOR_DEFAULTTONEAREST), (&raw mut info).cast()) } != 0;
+    let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+    ok.then(|| String::from_utf16_lossy(&info.szDevice[..end]))
+}
+
 fn monitor_of(window: isize) -> Option<[i32; 4]> {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     if window == 0 {
@@ -518,38 +595,78 @@ fn monitor_of(window: isize) -> Option<[i32; 4]> {
     ok.then_some([r.left, r.top, r.right, r.bottom])
 }
 
-/// Shows the launcher again, or fades it out over the game's first frame
-/// (kept on top while it fades, so the game is revealed beneath it) and
-/// hides it.
-pub fn show_window(window: isize, show: bool) {
+/// Shows the launcher again.
+pub fn show_window(window: isize) {
     if window == 0 {
         return;
     }
     let hwnd = window as HWND;
     // SAFETY: our own window's handle.
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if show {
-            if ex & WS_EX_LAYERED as isize != 0 {
-                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED as isize != 0 {
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+/// Fades the launcher out over the game's window (kept on top while it
+/// fades, so the game is revealed beneath it), gives the game the focus
+/// while the launcher still has it to give, then hides the launcher.
+fn fade_to_game(window: isize, game: isize) {
+    let (hwnd, game) = (window as HWND, game as HWND);
+    // SAFETY: our own window's handle, and the game's (a stale one fails
+    // the calls harmlessly).
+    unsafe {
+        let front = window != 0 && GetForegroundWindow() == hwnd;
+        if window != 0 {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            // Not over another program the player went to meanwhile.
+            if front {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                const STEPS: u32 = 40;
+                for i in (0..STEPS).rev() {
+                    let t = i as f32 / STEPS as f32;
+                    SetLayeredWindowAttributes(hwnd, 0, (255.0 * t * t * (3.0 - 2.0 * t)) as u8, LWA_ALPHA);
+                    std::thread::sleep(Duration::from_millis(15));
+                }
             }
-            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            ShowWindow(hwnd, SW_SHOW);
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
-        } else {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            const STEPS: u32 = 40;
-            for i in (0..STEPS).rev() {
-                let t = i as f32 / STEPS as f32;
-                SetLayeredWindowAttributes(hwnd, 0, (255.0 * t * t * (3.0 - 2.0 * t)) as u8, LWA_ALPHA);
-                std::thread::sleep(Duration::from_millis(15));
+            if !game.is_null() {
+                SetForegroundWindow(game);
             }
             ShowWindow(hwnd, SW_HIDE);
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+        } else if !game.is_null() {
+            SetForegroundWindow(game);
         }
+    }
+}
+
+/// Where the launcher's framed window is on the screen, borders included:
+/// where the game's goes when it is not full screen. A launcher that covers
+/// its screen gives the middle of it, so the game's frame can be reached.
+fn framed_rect(window: isize) -> Option<[i32; 4]> {
+    if window == 0 {
+        return None;
+    }
+    let mut r: windows_sys::Win32::Foundation::RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: our own window; a plain query.
+    let ok = unsafe { GetWindowRect(window as HWND, &mut r) } != 0 && r.right > r.left && r.bottom > r.top;
+    ok.then(|| framed([r.left, r.top, r.right, r.bottom], monitor_of(window)))
+}
+
+fn framed(own: [i32; 4], screen: Option<[i32; 4]>) -> [i32; 4] {
+    match screen {
+        Some([l, t, r, b]) if own[0] <= l && own[1] <= t && own[2] >= r && own[3] >= b => {
+            let (dx, dy) = ((r - l) / 8, (b - t) / 8);
+            [l + dx, t + dy, r - dx, b - dy]
+        }
+        _ => own,
     }
 }
 
@@ -591,8 +708,22 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     // Mod menus drawn by ViceHook (Kerosene) show only over a window of the
     // game's own process, never inside ours: with one installed, "auto"
     // gives the game its own window (Settings > Engine > Game Window).
-    if req.window != 0 && plays_inside(&opt(eng, "gameWindow", "auto"), &paths.root) {
+    // That window then takes the launcher's place instead: its rectangle, its
+    // title, icon and taskbar button, opened beneath the launcher, which
+    // covers the screen as the game will and fades out over it.
+    let inside = req.window != 0 && plays_inside(&opt(eng, "gameWindow", "auto"), &paths.root);
+    for old in ["GEN_LARP_PARENT", "GEN_LARP_LAUNCHER", "GEN_LARP_RECT"] {
+        cmd.env_remove(old);
+    }
+    let whole_screen = crate::config::load_larp(paths).get("display_mode").is_none_or(|v| v != "windowed");
+    if inside {
         cmd.env("GEN_LARP_PARENT", req.window.to_string());
+    } else if let Some([l, t, r, b]) = framed_rect(req.window) {
+        cmd.env("GEN_LARP_LAUNCHER", req.window.to_string()).env("GEN_LARP_RECT", format!("{l},{t},{r},{b}"));
+        if whole_screen {
+            out.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            out.ctx.request_repaint();
+        }
     }
 
     let log_path = paths.logs.join("play.log");
@@ -600,6 +731,21 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
         let _ = std::fs::copy(&log_path, paths.logs.join("play.prev.log"));
     }
     let mut log = std::fs::File::create(&log_path).ok();
+
+    // Windows HDR on for the game alone (Engine > Windows HDR), when its
+    // settings ask for HDR; off again when this function ends.
+    let game_wants_hdr = std::fs::read_to_string(&paths.settings_ini).is_ok_and(|t| {
+        t.lines().any(|l| {
+            let mut kv = l.splitn(2, '=');
+            kv.next().is_some_and(|k| k.trim().eq_ignore_ascii_case("hdr"))
+                && kv.next().is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+        })
+    });
+    let screen = screen_name_of(req.window);
+    let windows_hdr = crate::hdr::for_game(&opt(eng, "windowsHdr", "auto"), game_wants_hdr, screen.as_deref());
+    if let (Some(note), Some(log)) = (&windows_hdr.note, log.as_mut()) {
+        let _ = writeln!(log, "{note}");
+    }
 
     let mut child = cmd.spawn().map_err(|e| format!("the engine did not start ({e})"))?;
     // The engine puts the game's window in front when it hands over: the
@@ -612,9 +758,11 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
     let mut alt_f10 = false;
     let mut embedded = false;
     let mut child_window: isize = 0;
+    let mut placed: isize = 0;
     let mut child_size = (0, 0);
     let mut alt_enter = false;
     let mut full = false;
+    let mut prepared_at = Instant::now();
     let code = loop {
         while let Ok(line) = lines.try_recv() {
             if let Some(f) = log.as_mut() {
@@ -626,11 +774,15 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
                 && let Some((a, b, p)) = counted(&line, "load: pipelines")
             {
                 out.progress("Preparing the game", Some(0.96 + p / 100.0 * 0.04), format!("{a} / {b}"));
+                prepared_at = Instant::now();
             }
             if let Some(h) = line.split("embed: window=").nth(1).and_then(|v| v.trim().parse::<isize>().ok()) {
                 embedded = true;
                 child_window = h;
                 out.send(Event::Embedded(h));
+            }
+            if let Some(h) = line.split("place: window=").nth(1).and_then(|v| v.trim().parse::<isize>().ok()) {
+                placed = h;
             }
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -648,7 +800,11 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
             let presented = !event.is_null() && unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0;
             // The engine signals once its pipelines are made and the game shows
             // its loading screen; this is only a safety net should it never say so.
-            let windowed = started.elapsed() > Duration::from_secs(240) && window_of(child.id()).is_some();
+            // Never while the preparation still moves: the game's window is
+            // hidden until it is done, and nothing at all would show.
+            let windowed = started.elapsed() > Duration::from_secs(240)
+                && prepared_at.elapsed() > Duration::from_secs(120)
+                && window_of(child.id()).is_some();
             if presented || windowed {
                 shown_at = Some(Instant::now());
                 // The game opens in place: the launcher's music stops, then
@@ -659,11 +815,8 @@ fn play(paths: &Paths, req: &Request, stop: &AtomicBool, out: &Out) -> Result<En
                     while !out.quiet.load(Ordering::Acquire) && asked.elapsed() < Duration::from_millis(1500) {
                         std::thread::sleep(Duration::from_millis(10));
                     }
-                    show_window(req.window, false);
-                    if let Some(w) = window_of(child.id()) {
-                        // SAFETY: the game's window, found above.
-                        unsafe { SetForegroundWindow(w as HWND) };
-                    }
+                    let game = if placed != 0 { Some(placed) } else { window_of(child.id()) };
+                    fade_to_game(req.window, game.unwrap_or(0));
                 }
             }
         }
@@ -741,6 +894,8 @@ pub fn open(path: &Path) {
 mod tests {
     #[test]
     fn warm_lines_are_read() {
+        assert_eq!(super::prepared("PROGRESS 64/25904"), Some((64, 25904)));
+        assert_eq!(super::prepared("prepared     5/5 shaders"), None);
         assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm: shaders"), Some((120, 4000, 3.0)));
         assert_eq!(super::counted("warm: 55/100 (55%)", "warm:"), Some((55, 100, 55.0)));
         assert_eq!(super::counted("warm: shaders 120/4000 (3%)", "warm:"), None);
@@ -760,7 +915,15 @@ fn plays_inside(choice: &str, root: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod game_window_tests {
-    use super::plays_inside;
+    use super::{framed, plays_inside};
+
+    #[test]
+    fn the_games_frame_goes_where_the_launchers_is() {
+        let screen = Some([0, 0, 1920, 1080]);
+        assert_eq!(framed([240, 90, 1696, 1029], screen), [240, 90, 1696, 1029]);
+        assert_eq!(framed([0, 0, 1920, 1080], screen), [240, 135, 1680, 945]);
+        assert_eq!(framed([240, 90, 1696, 1029], None), [240, 90, 1696, 1029]);
+    }
 
     #[test]
     fn auto_gives_mod_menus_their_own_window() {

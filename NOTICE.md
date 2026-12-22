@@ -83,6 +83,28 @@ of weather types, follow **Kerosene** by **ACDevkit** and the Kerosene
 contributors (MIT). Native ids are from the GTA VI NativeDB of **ScriptHook
 VI** (CC BY 4.0). GEN-LARP's code is its own; neither ships with it.
 
+Phase 6 (0.2.0): the engine crates are those of **VODKA 0.9.0** (skuza and
+contributors, GPL-3.0-or-later), whose changelog names the authors of each
+change, with GEN-LARP's launcher hand-over, F10 Menu tab, cinematic filters,
+Xbox button, console Auto profile and 10 to 16 GB streaming rule on top.
+The cleaning of the inputs DLSS reads (`crates/larp-gpu/src/dlss/sanitize.rs`)
+is adapted from **Tequila** 0.5.2 (recompdev, GPL-3.0-or-later).
+Tree distance (`apps/larp/src/trees.rs`) is adapted from **0xcreate0**'s
+skuza-oss/vodka#1826, and the held object distance from **deebsy**'s
+larpcity/larp#1937 by way of **Proudnoob4**'s skuza-oss/vodka#292
+(all GPL-3.0-or-later). The PS5 Pro preset is VODKA's, which adapted it from
+Tequila 0.3.0. Taken from pull requests still open on skuza-oss/vodka:
+**all3n1k**'s #5290, **rdj415**'s #5297, **DailyDisco**'s #5277 and
+**Ibn-batutta**'s #5365, #5377, #5337, #5395, #5119 and #5308 (all
+GPL-3.0-or-later). Beer RR (raw reflections) is
+**bullee04-glitch**'s skuza-oss/vodka#5231, a port from **larp-more-better**
+0.8.1, moved here to this engine's own list threads. Character & Car Detail
+(`apps/larp/src/characters.rs`) reads the title's texture tables as **motixo**'s
+#1854 does. The hair
+in the sun's tiled shadows is **VGLALALA**'s #4595, from larp-more-better. The 16-bit
+depth bias (`crates/larp-gpu/src/pipeline/host.rs`) is **Beer**'s, as
+larp-more-better 0.8.1 has it (GPL-3.0-or-later).
+
 ## Shipped with GEN-LARP
 
 - **MFG Unlocker** 1.7.2 by **dashdogy** (`mfg\MFGUnlocker.dll`, MIT License):
@@ -90,3 +112,10 @@ VI** (CC BY 4.0). GEN-LARP's code is its own; neither ships with it.
   unchanged; its licence and notices are in `licenses\MFG-Unlocker.txt`.
 - **Arabic** uses the Meerab team's (معراب) Arabic patch, which only Meerab may
   distribute: each player downloads it from Meerab and points GEN-LARP to it.
+
+## Beer RR (raw reflections)
+
+The raw reflection chain is the work of Beer by Foxhound / readmet3xt-lab and of
+larp-more-better v0.8.1 (from rickestricker/larp), ported to VODKA v0.8.1 by
+bullee04-glitch (skuza-oss/vodka#5231), all GPL-3.0-or-later. This copy brings it
+to the VODKA 0.9.0 engine.

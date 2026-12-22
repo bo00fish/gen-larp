@@ -15,11 +15,16 @@
 //!         stick <l|r> <x> <y>     -1 to 1, up positive; held until the
 //!                                 next; 0 0 hands it back to the host
 //!         trigger <l|r> <v>       0 to 1; 0 hands it back to the host
+//!         clock <h> <m>           the game's clock, stopped there
+//!         weather <name>          one of `trainer::WEATHERS`, kept
+//!         set <key> <choice>      an option of the F10 menu, as chosen there
+//!         photo <name>            the picture shown, to <name>.png beside the script
 //! ```
 //!
 //! Buttons: A, B, X, Y, MENU, VIEW, UP, DOWN, LEFT, RIGHT, LEFT_SHOULDER,
 //! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
-//! once, at the first poll at or after its moment; steps due at the same
+//! once, at the first poll at or after its moment (lines added to the file
+//! while the game runs are played too, `+<seconds>s` counting from then); steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
 
 use std::fmt;
@@ -55,7 +60,7 @@ enum When {
     Frame(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum What {
     Press(u32, Duration),
     Down(u32),
@@ -63,9 +68,17 @@ enum What {
     /// Left (0) or right (1), x, y.
     Stick(usize, f32, f32),
     Trigger(usize, f32),
+    /// The game's clock, stopped at this hour and minute.
+    Clock(i32, i32),
+    /// A weather of `trainer::WEATHERS`, kept.
+    Weather(usize),
+    /// A choice made in the F10 menu: the option's key and the choice's text.
+    Set(Box<str>, Box<str>),
+    /// The shown picture, saved beside the script under this name.
+    Photo(Box<str>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Step {
     when: When,
     what: What,
@@ -82,11 +95,15 @@ fn side_name(side: usize) -> &'static str {
 impl fmt::Display for What {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            What::Photo(ref name) => write!(f, "photo {name}"),
+            What::Set(ref key, ref text) => write!(f, "set {key} {text}"),
             What::Press(b, held) => write!(f, "press {} {} ms", button_name(b), held.as_millis()),
             What::Down(b) => write!(f, "down {}", button_name(b)),
             What::Up(b) => write!(f, "up {}", button_name(b)),
             What::Stick(s, x, y) => write!(f, "stick {} {x} {y}", side_name(s)),
             What::Trigger(s, v) => write!(f, "trigger {} {v}", side_name(s)),
+            What::Clock(h, m) => write!(f, "clock {h} {m}"),
+            What::Weather(i) => write!(f, "weather {i}"),
         }
     }
 }
@@ -148,6 +165,18 @@ fn what(words: &[&str]) -> Result<What, String> {
         ["up", b] => What::Up(button(b)?),
         ["stick", s, x, y] => What::Stick(side(s)?, level(x, -1.0)?, level(y, -1.0)?),
         ["trigger", s, v] => What::Trigger(side(s)?, level(v, 0.0)?),
+        ["clock", h, m] => {
+            let part = |w: &str, most: i32| w.parse::<i32>().ok().filter(|v| (0..=most).contains(v));
+            match (part(h, 23), part(m, 59)) {
+                (Some(h), Some(m)) => What::Clock(h, m),
+                _ => return Err(format!("`{h} {m}` is no hour and minute")),
+            }
+        }
+        ["photo", name] if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => What::Photo((*name).into()),
+        ["set", key, text @ ..] if !text.is_empty() => What::Set((*key).into(), text.join(" ").into()),
+        ["weather", name] => What::Weather(
+            crate::trainer::WEATHERS.iter().position(|w| w.0 == *name).ok_or_else(|| format!("unknown weather `{name}`"))?,
+        ),
         _ => return Err("not a step (press, down, up, stick, trigger)".into()),
     })
 }
@@ -178,6 +207,41 @@ struct Scripted {
     releases: Vec<(Instant, u32)>,
     sticks: [Option<(f32, f32)>; 2],
     triggers: [Option<f32>; 2],
+    /// Lines added to the file while the game runs are played too.
+    more: Option<Added>,
+}
+
+/// The script's file, how much of it is taken and when it was last looked at.
+struct Added {
+    path: std::path::PathBuf,
+    taken: usize,
+    looked: Instant,
+}
+
+impl Added {
+    /// The whole lines added since the last look. `+<seconds>s` counts from now.
+    fn read(&mut self, elapsed: Duration) -> Vec<Step> {
+        if self.looked.elapsed() < Duration::from_millis(100) {
+            return Vec::new();
+        }
+        self.looked = Instant::now();
+        let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
+        let Some(new) = text.get(self.taken..).and_then(|t| t.get(..=t.rfind('\n')?)) else { return Vec::new() };
+        self.taken += new.len();
+        let base = elapsed.as_secs_f64();
+        let mut out = String::new();
+        for line in new.lines() {
+            let after = line.strip_prefix('+').and_then(|l| l.split_once("s "));
+            match after.and_then(|(n, rest)| Some((n.parse::<f64>().ok()?, rest))) {
+                Some((n, rest)) => out += &format!("{:.3}s {rest}\n", base + n),
+                None => out += &format!("{line}\n"),
+            }
+        }
+        parse(&out).unwrap_or_else(|(line, why)| {
+            tracing::warn!(line, why, "input script: a line added is no step, none of these are played");
+            Vec::new()
+        })
+    }
 }
 
 impl Scripted {
@@ -193,10 +257,13 @@ impl Scripted {
             }
             !due
         });
+        let elapsed = now.saturating_duration_since(self.started);
+        if let Some(more) = &mut self.more {
+            self.pending.extend(more.read(elapsed));
+        }
         if self.pending.is_empty() {
             return;
         }
-        let elapsed = now.saturating_duration_since(self.started);
         let frame = larp_gpu::frame::current();
         let due = |s: &Step| match s.when {
             When::Seconds(at) => elapsed >= at,
@@ -220,6 +287,33 @@ impl Scripted {
                 What::Up(bit) => self.buttons &= !bit,
                 What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
                 What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
+                What::Clock(h, m) => {
+                    crate::trainer::ask(crate::trainer::Ask::Clock(h, m));
+                    crate::trainer::ask(crate::trainer::Ask::Freeze(true));
+                }
+                What::Photo(name) => {
+                    let Some(folder) = self.more.as_ref().and_then(|m| m.path.parent().map(std::path::Path::to_path_buf)) else {
+                        continue;
+                    };
+                    // Waits for the frame, so not on the thread that reads the pads.
+                    std::thread::spawn(move || {
+                        let saved = larp_gpu::capture::photo::capture_png()
+                            .map_err(|e| e.to_string())
+                            .and_then(|(_, png)| std::fs::write(folder.join(format!("{name}.png")), png).map_err(|e| e.to_string()));
+                        match saved {
+                            Ok(()) => tracing::info!(%name, "input script: photo saved"),
+                            Err(e) => tracing::warn!(%name, %e, "input script: photo not saved"),
+                        }
+                    });
+                }
+                What::Set(key, text) => {
+                    let done = crate::settings::choose(&key, &text);
+                    tracing::info!(%key, %text, done, "input script: menu choice");
+                }
+                What::Weather(i) => {
+                    crate::trainer::ask(crate::trainer::Ask::Weather(i));
+                    crate::trainer::ask(crate::trainer::Ask::Keep(true));
+                }
             }
         }
     }
@@ -243,15 +337,16 @@ impl Scripted {
 }
 
 impl Source for Scripted {
-    fn pad(&mut self, slot: usize) -> Option<PadState> {
+    fn pad(&mut self, slot: usize) -> Option<(PadState, u32)> {
         self.host.pad(slot)
     }
     fn pad_is_playstation(&self, slot: usize) -> bool {
         self.host.pad_is_playstation(slot)
     }
-    fn apply_script(&mut self, slot_zero: &mut Option<PadState>) {
+    fn apply_script(&mut self, slot_zero: &mut Option<PadState>) -> bool {
         self.advance();
         *slot_zero = Some(self.over(slot_zero.unwrap_or_default()));
+        self.buttons & B != 0
     }
     fn keys(&mut self) -> Vec<super::KeyState> {
         self.host.keys()
@@ -333,6 +428,7 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
                 releases: Vec::new(),
                 sticks: [None; 2],
                 triggers: [None; 2],
+                more: Some(Added { taken: text.len(), looked: Instant::now(), path }),
             })
         }
         Err((line, e)) => {

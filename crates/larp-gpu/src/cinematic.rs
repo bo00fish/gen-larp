@@ -1,7 +1,7 @@
 //! Built-in cinematic grade (filmic, vivid, photoreal).
 //!
 //! Drawn at the present over the title's finished picture, after its own
-//! tone mapping and grading (`planes::record_scene`, the shader's `grade`):
+//! tone mapping and grading (`crate::color_filter`, `planes`: `correct_scene`):
 //! a colour grade belongs on the display-referred picture. On DLSS's linear
 //! HDR output, before the title's tone mapping, the title's own grading undid
 //! most of it.

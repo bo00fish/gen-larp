@@ -16,7 +16,6 @@
 //! `present` (swap chain).
 
 mod submitzones;
-mod spunlock;
 mod submitahead;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
@@ -37,6 +36,7 @@ pub mod cardmem;
 mod hostmem;
 mod poolheap;
 mod ownedslab;
+mod directslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -59,14 +59,19 @@ pub mod dlss;
 pub mod dlssfg;
 pub mod framewarp;
 pub mod rr;
+pub mod rrraw;
+pub mod rrhit;
+pub mod rrdecode;
 pub(crate) mod mip_bias;
-pub mod cinematic;
 pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
 mod fsrfg;
+mod cache_gc;
 pub mod capture;
+pub mod cinematic;
+pub mod color_filter;
 pub mod console;
 pub mod copyback;
 #[cfg(feature = "diagnostics")]
@@ -87,11 +92,11 @@ pub mod dxgi;
 pub mod fence;
 pub mod frame;
 pub mod hdr;
-pub mod genesis_report;
 mod finals;
 pub mod cardzones;
 mod fillclose;
 mod formatviews;
+mod hairtables;
 mod halves;
 mod host;
 mod indirect;
@@ -99,6 +104,7 @@ pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;
+mod outputrate;
 pub mod overlay;
 mod perf_flags;
 pub mod pipeline;
@@ -116,6 +122,9 @@ pub mod rootsize;
 mod renderopt;
 mod rt;
 mod sampler;
+pub use sampler::{
+    ask_aniso16, ask_texture_sharpness, parse_texture_sharpness, sampler_options, with_asked_samplers,
+};
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
@@ -137,8 +146,12 @@ mod texture;
 mod titleviews;
 mod planes;
 mod stall;
+#[cfg(feature = "diagnostics")]
+pub use stall::ticks;
 pub mod streamed;
 pub mod tablefill;
+mod vendor;
+pub use vendor::{TranslationFixture, TranslationProfile, runs_under_wine, stand_in_for};
 mod vmcalls;
 mod watch;
 pub mod wcheap;
@@ -146,11 +159,13 @@ pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
+pub use draw::world_drawn_for;
+pub use heaps::on_ram_pressure;
 pub use host::{
     launcher_cloak, embed_parent, embedded, set_embedded, foreground_window, launcher_rect, in_place, place_in_launcher,
-    alt_enter, ask_display_mode, closes_game_window, display_mode_status, on_background_thread,
+    alt_enter, ask_display_mode, closes_game_window, display_mode_status, mesh_shader_support, on_background_thread,
     on_every_report, on_failure, on_frame_thread, on_report, on_window_gone, on_window_input,
-    set_frame_threads, window_input,
+    require_gameplay_device, set_frame_threads, window_input,
 };
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

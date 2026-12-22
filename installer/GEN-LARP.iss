@@ -46,6 +46,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Settings, caches, saves and benchmarks (paths.rs: an installed copy keeps them here).
 Name: "{app}\USERDATA"
 
+; The replacement shaders belong to one engine: none of the last one's stay.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\shader-replace"
+Type: files; Name: "{app}\dlss5\nvngx.dll_gen-larp-dlssnr.dll"
+
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

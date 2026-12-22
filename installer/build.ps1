@@ -21,7 +21,7 @@ $stage = Join-Path $root "target\dist\GEN-LARP"
 
 if (-not $SkipBuild) {
     Push-Location $root
-    cargo build --release -p larp -p gen-larp-launcher -p larp-dlssnr-fwd
+    cargo build --release -p larp -p gen-larp-launcher
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     Pop-Location
 }
@@ -34,7 +34,9 @@ Copy-Item (Join-Path $root "target\release\GEN-LARP.exe") $stage
 Copy-Item (Join-Path $root "target\release\gen-larp-engine.exe") $stage
 
 # Runtimes and assets from the app folder.
-foreach ($dir in "dlss", "fsr", "streamline", "D3D12", "shader-replace", "licenses", "scripts") {
+# The replacement shaders belong to this very engine build.
+Copy-Item (Join-Path $root "target\shader-replace") (Join-Path $stage "shader-replace") -Recurse
+foreach ($dir in "dlss", "fsr", "streamline", "D3D12", "licenses", "scripts") {
     $from = Join-Path $App $dir
     if (Test-Path $from) { Copy-Item $from (Join-Path $stage $dir) -Recurse }
 }
@@ -61,11 +63,10 @@ foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
     Copy-Item (Join-Path $VcRuntime $f) $stage
 }
 
-# DLSS 5: GEN-LARP's forwarder and the README only. NVIDIA's model
+# DLSS 5: the README only. NVIDIA's model
 # (nvngx_dlssnr.dll) and other people's add-ons are never shipped.
 $dlss5 = Join-Path $stage "dlss5"
 New-Item -ItemType Directory -Force $dlss5 | Out-Null
-Copy-Item (Join-Path $root "target\release\larp_dlssnr_fwd.dll") (Join-Path $dlss5 "nvngx.dll_gen-larp-dlssnr.dll")
 Copy-Item (Join-Path $PSScriptRoot "dlss5-README.txt") (Join-Path $dlss5 "README.txt")
 $forbidden = Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -ieq "nvngx_dlssnr.dll" -or $_.Extension -ieq ".addon64" -or $_.Name -ieq "tune.txt" }
 if ($forbidden) { throw "not to be shipped: $($forbidden.FullName -join ', ')" }
@@ -73,6 +74,12 @@ if ($forbidden) { throw "not to be shipped: $($forbidden.FullName -join ', ')" }
 # GPL-3.0: the licence and the credits travel with the binaries.
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "LICENSE")
 Copy-Item (Join-Path $root "NOTICE.md") (Join-Path $stage "NOTICE.md")
+Copy-Item (Join-Path $root "CHANGELOG.md") (Join-Path $stage "CHANGELOG.md")
+# Archivo, the overlay's fallback typeface, is in the engine (SIL OFL 1.1).
+Copy-Item (Join-Path $root "crates\larp-overlay\assets\OFL.txt") (Join-Path $stage "licenses\Archivo-OFL.txt")
+# Mods the player added are not GEN-LARP's to ship, nor their licences.
+$mods = Join-Path $stage "licenses\Kerosene"
+if (Test-Path $mods) { Remove-Item $mods -Recurse -Force }
 
 $iscc = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
